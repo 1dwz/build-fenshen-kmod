@@ -450,8 +450,18 @@ static int fsd_hide_install(void)
 	kr_map.handler = fsd_kr_map_ret;
 	ret = register_kretprobe(&kr_map);
 	if (ret) {
-		pr_err("%s: kretprobe show_map_vma %d\n", TAG, ret);
-		return ret;
+		/*
+		 * -EINVAL(-22) 多半是同址残留注册（上一次进程被 kill 未清理）。
+		 * 先强卸一次再重试，避免整条隐藏链卡死。
+		 */
+		pr_warn("%s: register_kretprobe %d, retry after unregister\n",
+			TAG, ret);
+		unregister_kretprobe(&kr_map);
+		ret = register_kretprobe(&kr_map);
+		if (ret) {
+			pr_err("%s: kretprobe show_map_vma still %d\n", TAG, ret);
+			return ret;
+		}
 	}
 	hide_armed = true;
 	pr_info("%s: hide armed, page=%lx-%lx on=%d seq_count_off=%lx\n",
@@ -461,11 +471,17 @@ static int fsd_hide_install(void)
 
 static void fsd_hide_remove(void)
 {
-	if (!hide_armed)
-		return;
+	/*
+	 * 无条件 unregister：不能用 hide_armed 做门。
+	 * 实测教训：上次注册成功后进程被 kill -9，fsd_exit 走不到这里；
+	 * 再次加载时 register_kretprobe 因同址冲突返回 -22，而 hide_armed
+	 * 当时仍为 false，于是又把残留的继续留着。
+	 * 内核会对未注册的 kretprobe 做容错（nokprobe / 空 handler 判断），
+	 * 失败也只是返回，不会崩。
+	 */
 	unregister_kretprobe(&kr_map);
 	hide_armed = false;
-	pr_info("%s: hide removed (page_hits=%lu rwx=%lu hidden_lines=%lu)\n",
+	pr_info("%s: hide remove called (hits=%lu rwx=%lu hidden=%lu)\n",
 		TAG, mapped_hits, rwx_hits, hidden_lines);
 }
 
@@ -607,6 +623,13 @@ static int __init fsd_init(void)
 
 static void __exit fsd_exit(void)
 {
+	/*
+	 * 先无条件拆钩子。实测教训：hide_armed 做门会漏掉“注册成功但标志未置”
+	 * 的路径，导致重载时同址注册 -22（本机踩过两次）。
+	 */
+	unregister_kretprobe(&kr_map);
+	kr_map.entry_handler = NULL;
+	kr_map.handler = NULL;
 	fsd_disarm();
 	fsd_relink_self();
 	if (g_priv)
