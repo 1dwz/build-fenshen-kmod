@@ -335,7 +335,6 @@ static void fsd_read_result(void)
 
 static unsigned long mapped_hits;
 static unsigned long rwx_hits;
-static struct kprobe kp_map;
 static bool hide_armed;
 
 /* kprobe show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
@@ -355,31 +354,34 @@ static bool hide_armed;
 static unsigned long mapped_hits;
 static unsigned long rwx_hits;
 static unsigned long hidden_lines;
-static struct kretprobe kr_map;
-static struct kprobe kp_map;
 static bool hide_armed;
 static unsigned long target_seq;
 static int target_flag;
 
-static int fsd_kp_map_pre(struct kprobe *p, struct pt_regs *regs)
+/*
+ * entry_handler 签名与 pre_handler 不同：
+ *   int (*entry_handler)(struct kretprobe_instance *ri, struct pt_regs *regs)
+ * 返回值：0=继续跟踪并调 handler；1=跳过 handler；负值=出错。
+ */
+static int fsd_kp_map_pre(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	unsigned long m = regs->regs[0];
 	unsigned long vma = regs->regs[1];
 	unsigned long flags;
 
-	(void)p;
+	(void)ri;
 	if (!vma || !m)
-		return 0;
+		return 1;
 
 	flags = *(unsigned long *)(vma + 0x10);
 	if (flags & 0x2UL /* VM_WRITE */)
 		rwx_hits++;
 
 	if (!hide_page_on)
-		return 0;
+		return 1;
 	if (*(unsigned long *)vma != hide_page ||
 	    *(unsigned long *)(vma + 8) != hide_page_end)
-		return 0;
+		return 1;
 
 	mapped_hits++;
 	target_seq = m;
@@ -418,26 +420,37 @@ static int fsd_kr_map_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+/*
+ * 静态初始化必须在定义时就完成：register_kprobe() 内部会用 kp->addr /
+ * symbol_name 做符号解析，运行期再设 symbol_name 已经太晚（本机实测：
+ * fsd_ioctl -> register_kprobe+0x150 空指针 Oops）。
+ * 下面用显式指定 .symbol_name 的静态初始化形式。
+ */
+
+static struct kretprobe kr_map = {
+	.kp = {
+		.symbol_name = "show_map_vma",
+	},
+	.entry_handler = NULL,   /* 运行期填 fsd_kp_map_pre */
+	.handler = NULL,         /* 运行期填 fsd_kr_map_ret */
+	.maxactive = 64,
+};
+
 static int fsd_hide_install(void)
 {
 	int ret;
 
 	if (hide_armed)
 		return 0;
-	kp_map.symbol_name = "show_map_vma";
-	kp_map.pre_handler = fsd_kp_map_pre;
-	ret = register_kprobe(&kp_map);
-	if (ret) {
-		pr_err("%s: kprobe show_map_vma %d\n", TAG, ret);
-		return ret;
-	}
 
-	kr_map.kp.symbol_name = "show_map_vma";
+	/* kprobe 与 kretprobe 不能同时针对同一地址（内核不允许重复注册），
+	 * 所以只注 kretprobe：它的 .entry_handler 当 pre 用，.handler 当 ret 用。
+	 */
+	kr_map.entry_handler = fsd_kp_map_pre;
 	kr_map.handler = fsd_kr_map_ret;
-	kr_map.maxactive = 64;	ret = register_kretprobe(&kr_map);
+	ret = register_kretprobe(&kr_map);
 	if (ret) {
 		pr_err("%s: kretprobe show_map_vma %d\n", TAG, ret);
-		unregister_kprobe(&kp_map);
 		return ret;
 	}
 	hide_armed = true;
@@ -451,7 +464,6 @@ static void fsd_hide_remove(void)
 	if (!hide_armed)
 		return;
 	unregister_kretprobe(&kr_map);
-	unregister_kprobe(&kp_map);
 	hide_armed = false;
 	pr_info("%s: hide removed (page_hits=%lu rwx=%lu hidden_lines=%lu)\n",
 		TAG, mapped_hits, rwx_hits, hidden_lines);
