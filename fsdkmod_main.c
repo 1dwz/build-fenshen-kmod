@@ -40,6 +40,10 @@ struct fsd_priv {
 
 #define FSD_MAGIC 0x4653444d4b4d3031ULL /* "FSDMKM01" */
 
+/* 前向声明：ioctl 分发在上面，实现放在下面 */
+static int fsd_arm(int pid);
+static void fsd_disarm(void);
+
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
 #define FSD_CMD_HIDE    1   /* 1 = 摘链，0 = 回链 */
