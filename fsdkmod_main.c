@@ -324,8 +324,8 @@ static int fsd_read_result(void)
 		pr_info("%s:   [%d] %016lx\n", TAG, i, fsd_result_slots[i]);
 
 	fsd_mark_hidden_page(fsd_exec_addr, FSD_PAYLOAD_LEN);
-	pr_info("%s: HIDE PAGE SET %lx-%lx on=%d (kretprobe armed=%d)\n",
-		TAG, hide_page, hide_page_end, hide_page_on, hide_armed);
+	pr_info("%s: HIDE PAGE SET %lx-%lx on=%d\n",
+		TAG, hide_page, hide_page_end, hide_page_on);
 	fsd_exec_pending = false;
 	fsd_result_ready = false;
 	return 0;
