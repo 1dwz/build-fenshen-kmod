@@ -173,6 +173,19 @@ static void fsd_work_cb(struct callback_head *head)
 
 	pr_info("%s: work_cb in %s[%d]\n", TAG, current->comm, current->pid);
 
+	/*
+	 * 必防御：task_work_run 也会在进程退出路径（exit_task_work）里被调，
+	 * 那时 current->files 已经是 NULL，get_unused_fd_flags() 会在
+	 * files->fdt 偏移处空指针垮掉（本机实测：Unable to handle NULL deref
+	 * at 0x80, fsd_work_cb -> task_work_run）。
+	 */
+	if (!current->files || (current->flags & PF_EXITING)) {
+		pr_warn("%s: work_cb skipped (files=%px exiting=%d)\n", TAG,
+			current->files, !!(current->flags & PF_EXITING));
+		kfree(w);
+		return;
+	}
+
 	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
 	if (!priv) {
 		kfree(w);
