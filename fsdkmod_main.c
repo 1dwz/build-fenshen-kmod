@@ -466,7 +466,12 @@ static int fsd_kr_map_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 static struct kretprobe kr_map = {
 	.kp = {
-		.symbol_name = "show_map_vma",
+		/*
+		 * 必须挂 .cfi_jt 而不是本体：CFI 编译后实际调用走 jump-table 入口，
+		 * 函数体本身不是调用目标。本机实测：show_map_vma=...d7a55ce4，
+		 * show_map_vma.cfi_jt=...d8c06180，挂本体时 entry_handler 一次都没调到。
+		 */
+		.symbol_name = "show_map_vma.cfi_jt",
 	},
 	.entry_handler = NULL,   /* 运行期填 fsd_kp_map_pre */
 	.handler = NULL,         /* 运行期填 fsd_kr_map_ret */
