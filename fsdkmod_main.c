@@ -317,6 +317,10 @@ static void fsd_read_result(void)
  *  4. `/proc/<pid>/fd` —— 探针退出后 fd 跟着进程销毁，目前无需过滤。
  */
 
+static unsigned long mapped_hits;
+static struct kprobe kp_map;
+static bool hide_armed;
+
 /* kprobe show_map_vma(struct seq_file *m, struct vm_area_struct *vma)：先只观测 */
 static int fsd_kp_map_pre(struct kprobe *p, struct pt_regs *regs)
 {
@@ -332,10 +336,6 @@ static int fsd_kp_map_pre(struct kprobe *p, struct pt_regs *regs)
 		mapped_hits++;
 	return 0;
 }
-
-static unsigned long mapped_hits;
-static struct kprobe kp_map;
-static bool hide_armed;
 
 static int fsd_hide_install(void)
 {
