@@ -9,8 +9,6 @@ typedef unsigned long u64;
 #define SYS_read       63
 #define SYS_write      64
 #define SYS_lseek      62
-#define SYS_exit       93
-#define AT_FDCWD       (-100)
 
 static long sc4(long n, long a, long b, long c, long d)
 {
@@ -30,32 +28,30 @@ static long sys_openat(int at, const char *p, long f) { return sc4(SYS_openat, a
 static long sys_read(int fd, void *b, u64 n) { return sc4(SYS_read, fd, (long)b, n, 0); }
 static long sys_lseek(int fd, long off, int wh) { return sc4(SYS_lseek, fd, off, wh, 0); }
 
-static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
-static void puts_(const char *s) { sys_write(1, s, slen(s)); }
+/* 以下全部是 in-place 字符串，避免 -nostdlib 下动态初始化器缺失导致空指针 */
+static void puts_(char *s) { u64 n = 0; while (s[n]) n++; sys_write(1, s, n); }
 
-static void puthex(u64 v)
+static void puthex(char *b, u64 v, int digits)
 {
-	char b[19];
-	int i = 18;
+	int i;
 
-	b[18] = 0;
-	if (!v) { puts_("0"); return; }
-	while (v && i > 0) {
+	b[digits] = 0;
+	for (i = digits - 1; i >= 0; i--) {
 		int d = v & 0xf;
 
-		b[--i] = d < 10 ? '0' + d : 'a' + d - 10;
+		b[i] = d < 10 ? '0' + d : 'a' + d - 10;
 		v >>= 4;
 	}
-	puts_(&b[i]);
+	puts_(b);
 }
 
-static void putdec(long v)
+static void putdec(char *b, long v)
 {
-	char b[24];
-	int i = 23;
+	int i = 20;
 
-	b[23] = 0;
+	b[20] = 0;
 	if (v == 0) { puts_("0"); return; }
+	if (v < 0) { v = -v; }
 	while (v && i > 0) { b[--i] = '0' + (v % 10); v /= 10; }
 	puts_(&b[i]);
 }
@@ -77,22 +73,12 @@ static long parsehex(const char *s)
 	return v;
 }
 
-static char path[64];
-
-static void build_path(long pid)
+static long parsedec(const char *s)
 {
-	int n = 0;
-	const char *a = "/proc/";
-	const char *b = "/mem";
+	long v = 0;
 
-	while (*a) path[n++] = *a++;
-	if (pid >= 10000) path[n++] = '0' + (pid / 10000);
-	if (pid >= 1000) path[n++] = '0' + ((pid / 1000) % 10);
-	if (pid >= 100) path[n++] = '0' + ((pid / 100) % 10);
-	if (pid >= 10) path[n++] = '0' + ((pid / 10) % 10);
-	path[n++] = '0' + (pid % 10);
-	while (*b) path[n++] = *b++;
-	path[n] = 0;
+	while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+	return v;
 }
 
 int cmain(long *sp)
@@ -100,42 +86,56 @@ int cmain(long *sp)
 	long argc = sp[0];
 	char **argv = (char **)&sp[1];
 	long pid, addr, len = 168;
-	char buf[168];
+	char buf[200];
+	char num[24];
+	char path[48];
 	long fd, r, i;
+	int n;
 
 	if (argc < 3) {
 		puts_("usage: fsdmem <pid> <addr_hex> [len]\n");
 		return 1;
 	}
-	pid = (long)parsehex(argv[1]);
-	if (argc >= 3) {
-		/* pid 用十进制更直观：再解析一次为十进制 */
-		long v = 0;
-		const char *s = argv[1];
-
-		while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
-		if (v > 0) pid = v;
-	}
+	pid = parsedec(argv[1]);
+	if (pid <= 0)
+		pid = parsehex(argv[1]);
 	addr = parsehex(argv[2]);
-	if (argc >= 4) {
-		long v = 0;
-		const char *s = argv[3];
+	if (argc >= 4)
+		len = parsedec(argv[3]);
+	if (len <= 0 || len > 168)
+		len = 168;
 
-		while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
-		if (v > 0) len = v;
+	n = 0;
+	path[n++] = '/'; path[n++] = 'p'; path[n++] = 'r'; path[n++] = 'o';
+	path[n++] = 'c'; path[n++] = '/';
+	{
+		long v = pid;
+		int d = 0, k;
+
+		if (v >= 100000) d = 6;
+		else if (v >= 10000) d = 5;
+		else if (v >= 1000) d = 4;
+		else if (v >= 100) d = 3;
+		else if (v >= 10) d = 2;
+		else d = 1;
+		for (k = d - 1; k >= 0; k--) {
+			path[n + k] = '0' + (v % 10);
+			v /= 10;
+		}
+		n += d;
 	}
-	if (len > 168) len = 168;
+	path[n++] = '/'; path[n++] = 'm'; path[n++] = 'e'; path[n++] = 'm';
+	path[n] = 0;
 
-	build_path(pid);
-	puts_("[mem] open "); puts_(path); puts_("\n");
-	fd = sys_openat(AT_FDCWD, path, 2 /* O_RDWR */);
+	puts_("memopen "); puts_(path); puts_("\n");
+	fd = sys_openat(-100, path, 2);
 	if (fd < 0) {
-		puts_("[mem] open failed "); putdec(fd); puts_("\n");
+		puts_("open failed "); putdec(num, fd); puts_("\n");
 		return 2;
 	}
 	sys_lseek(fd, addr, 0);
 	r = sys_read(fd, buf, (u64)len);
-	puts_("[mem] read rc="); putdec(r); puts_("\n");
+	puts_("read rc="); putdec(num, r); puts_("\n");
 	if (r <= 0)
 		return 3;
 
@@ -143,7 +143,7 @@ int cmain(long *sp)
 		u64 w;
 
 		__builtin_memcpy(&w, buf + i, 8);
-		puts_("  [+"); putdec(i); puts_("] "); puthex(w); puts_("\n");
+		puts_("  +"); putdec(num, i); puts_(" "); puthex(num, w, 16); puts_("\n");
 	}
 	return 0;
 }
