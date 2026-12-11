@@ -158,8 +158,10 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
             -o probe/fsdprobe probe/start.S probe/fsdprobe.c
-          file probe/fsdprobe
-          ls -l probe/fsdprobe
+          aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
+            -o probe/fsdmem probe/start.S probe/fsdmem.c
+          file probe/fsdprobe probe/fsdmem
+          ls -l probe/fsdprobe probe/fsdmem
 
       # ---------- 保存缓存 ----------
       - name: save clang cache
@@ -191,6 +193,7 @@ jobs:
             *.ko
             *.mod
             probe/fsdprobe
+            probe/fsdmem
             payload/payload.bin
           if-no-files-found: error
           retention-days: 1
