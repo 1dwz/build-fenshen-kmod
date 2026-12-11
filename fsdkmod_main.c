@@ -62,6 +62,7 @@ static int fsd_read_result(void);
 static void fsd_collect_in_target(void);
 static bool fsd_track_is(int pid, int fd);
 static int fsd_ksym_install(void);
+static void fsd_ksym_remove(void);
 
 /* 隐藏层统计（ioctl FSD_CMD_HIDESTAT 读） */
 static unsigned long entered;
@@ -224,13 +225,7 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return fsd_ksym_install();	case FSD_CMD_KSYMHITS:
 		return (int)(ksym_hits & 0x7fffffff);
 	case FSD_CMD_KSYMOFF:
-		if (ksym_armed) {
-			unregister_kretprobe(&kr_ksym);
-			kr_ksym.entry_handler = NULL;
-			kr_ksym.handler = NULL;
-			ksym_armed = false;
-			pr_info("%s: ksym strip removed (hits=%lu)\n", TAG, ksym_hits);
-		}
+		fsd_ksym_remove();
 		return 0;
 	case FSD_CMD_TRACKED:
 		/* arg = (pid << 8) | fd，返回 1/0，给用户态确认追踪状态 */
@@ -736,8 +731,7 @@ static struct kretprobe kr_ksym = {
 };
 
 static int fsd_ksym_install(void)
-{
-	int ret;
+{	int ret;
 
 	/* 路线已证伪，直接拒，不去碰内核 */
 	if (!ksym_strip_on) {
@@ -762,6 +756,17 @@ static int fsd_ksym_install(void)
 	pr_info("%s: kallsyms strip armed, modname_off=%lx\n",
 		TAG, KSYM_ITER_MODNAME_OFF);
 	return 0;
+}
+
+static void fsd_ksym_remove(void)
+{
+	if (!ksym_armed)
+		return;
+	unregister_kretprobe(&kr_ksym);
+	kr_ksym.entry_handler = NULL;
+	kr_ksym.handler = NULL;
+	ksym_armed = false;
+	pr_info("%s: ksym strip removed (hits=%lu)\n", TAG, ksym_hits);
 }
 
 static int fsd_report_delivered(void)
@@ -940,12 +945,7 @@ static int __init fsd_init(void)
 static void __exit fsd_exit(void)
 {
 	/* 必须先拆所有 kprobe/kretprobe，再回链，否则卸载时钩子会指向已释放代码 */
-	if (ksym_armed) {
-		unregister_kretprobe(&kr_ksym);
-		kr_ksym.entry_handler = NULL;
-		kr_ksym.handler = NULL;
-		ksym_armed = false;
-	}
+	fsd_ksym_remove();
 	unregister_kretprobe(&kr_ref);
 	kr_ref.entry_handler = NULL;
 	fsd_hide_remove();
