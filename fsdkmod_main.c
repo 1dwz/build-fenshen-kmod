@@ -68,6 +68,7 @@ static unsigned long mapped_hits;
 static unsigned long rwx_hits;
 static unsigned long hidden_lines;
 static int probe_shows;
+static unsigned long ref_hits;   /* 对照探针 getpid 命中数 */
 
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
@@ -537,7 +538,6 @@ static struct kretprobe kr_map = {
  * 对照探针：挂在一个每个进程都高频走的符号上，用来区分
  * 「kretprobe 机制本身不灵」还是「show_map_vma 这条路不走」。
  */
-static unsigned long ref_hits;
 
 static int fsd_ref_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
