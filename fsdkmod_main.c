@@ -56,7 +56,6 @@ struct fsd_priv {
 static int fsd_arm(int pid);
 static void fsd_disarm(void);
 static int fsd_report_delivered(void);
-static void fsd_read_result(void);
 static int fsd_hide_install(void);
 static void fsd_hide_remove(void);
 static int fsd_read_result(void);
