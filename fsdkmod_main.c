@@ -154,10 +154,11 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case FSD_CMD_PING:
 		return 0x4b4d4f44; /* "KMOD" */
 	case FSD_CMD_HIDE:
-		if (arg)
+		if (arg) {
 			fsd_unlink_self();
-		else
+		} else {
 			fsd_relink_self();
+		}
 		pr_info("%s: hide=%lu unlinked=%d\n", TAG, arg, unlinked);
 		return unlinked;
 	case FSD_CMD_STATUS:

