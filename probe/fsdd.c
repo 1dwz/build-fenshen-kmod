@@ -215,6 +215,11 @@ int cmain(long *sp)
 			puts_("[fsdd] refhits="); putdec(rc); puts_("\n");
 			continue;
 		}
+		if (cmd[0] == 'b') {
+			rc = sys_ioctl(mfd, 0x460bUL, 0);   /* BADSTAT */
+			puts_("[fsdd] badstat="); puthex((u64)rc); puts_("\n");
+			continue;
+		}
 		if (cmd[0] == 's') {
 			status(mfd);
 			continue;
