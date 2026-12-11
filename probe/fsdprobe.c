@@ -107,6 +107,15 @@ static void putdec(long v)
 	puts(&b[i]);
 }
 
+static long atoi_(const char *s)
+{
+	long v = 0;
+
+	while (*s >= '0' && *s <= '9')
+		v = v * 10 + (*s++ - '0');
+	return v;
+}
+
 static int fdeq(const char *a, const char *b)
 {
 	while (*a && *b) {
@@ -205,8 +214,26 @@ int cmain(long *sp)
 	putdec(rc);
 	puts("\n");
 
-	puts("[probe] hold 3s\n");
-	sc(101 /* nanosleep */, (long)(long[]){3, 0}, 0, 0, 0);
+	if (argc >= 3) {
+		long pid = atoi_(argv[2]);
+
+		puts("[probe] queue target pid=");
+		putdec(pid);
+		puts("\n");
+		rc = sys_ioctl(mfd, 0x4603UL /* QUEUE */, (unsigned long)pid);
+		puts("[probe] queue rc=");
+		putdec(rc);
+		puts("\n");
+
+		/* 一次 ioctl 触发 kprobe；返回用户态时 task_work 回调投递 fd */
+		rc = sys_ioctl(mfd, 0x4600UL /* PING -> 触发 */, 0);
+		puts("[probe] trigger rc=");
+		puthex((u64)rc);
+		puts("\n");
+	}
+
+	puts("[probe] hold 10s\n");
+	sc(101 /* nanosleep */, (long)(long[]){10, 0}, 0, 0, 0);
 
 	puts("[probe] exit, module stays loaded\n");
 	return 0;

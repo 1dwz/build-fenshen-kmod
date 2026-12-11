@@ -25,6 +25,9 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#include <linux/kprobes.h>
+#include <linux/atomic.h>
+#include <linux/sched.h>
 
 #define TAG "fsdkmod"
 
@@ -41,6 +44,8 @@ struct fsd_priv {
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
 #define FSD_CMD_HIDE    1   /* 1 = 摘链，0 = 回链 */
 #define FSD_CMD_STATUS  2   /* 返回 unlinked 状态 */
+#define FSD_CMD_QUEUE   3   /* arg = pid：向该进程投递一个 anon fd */
+#define FSD_CMD_DISARM  4   /* 卸掉 kprobe */
 
 /*
  * CFI：内核调 mod->init / fops 回调前走 __cfi_slowpath，再用模块的
@@ -122,6 +127,11 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return unlinked;
 	case FSD_CMD_STATUS:
 		return unlinked;
+	case FSD_CMD_QUEUE:
+		return fsd_arm((int)arg);
+	case FSD_CMD_DISARM:
+		fsd_disarm();
+		return 0;
 	default:
 		return -ENOTTY;
 	}
@@ -133,6 +143,127 @@ static const struct file_operations fsd_fops = {
 	.unlocked_ioctl	= fsd_ioctl,
 	.compat_ioctl	= fsd_ioctl,
 };
+
+/* ---- 向目标进程投递 fd ----
+ * task_work_add 在设备上未导出（TRIM_UNUSED_KSYMS + KSU 白名单），且模块里
+ * 不能保存内核函数指针（v1 已用 panic 验证）。所以：kprobe 命中目标进程时，
+ * 手工把 callback_head 原子插到 current->task_works 链表；task_work_run() 在
+ * 返回用户态时取走并调用，上下文可睡眠，效果等价于 task_work_add。
+ */
+static int g_priv_delivered = -1;   /* 最近一次投递成功的 fd，-1 = 无 */
+static int target_pid;
+static int fired;
+static bool kp_armed;
+static struct kprobe kp;
+
+struct fsd_work {
+	struct callback_head head;
+};
+
+static void fsd_work_cb(struct callback_head *head)
+{
+	struct fsd_work *w = container_of(head, struct fsd_work, head);
+	struct fsd_priv *priv;
+	struct file *file;
+	int fd;
+
+	pr_info("%s: work_cb in %s[%d]\n", TAG, current->comm, current->pid);
+
+	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
+	if (!priv) {
+		kfree(w);
+		return;
+	}
+	priv->magic = FSD_MAGIC;
+	priv->probe_fd = -1;
+
+	file = anon_inode_getfile(TAG, &fsd_fops, priv, O_RDWR);
+	if (IS_ERR(file)) {
+		pr_err("%s: work anon_inode_getfile %ld\n", TAG, PTR_ERR(file));
+		kfree(priv);
+		kfree(w);
+		return;
+	}
+
+	fd = get_unused_fd_flags(O_CLOEXEC);
+	if (fd < 0) {
+		pr_err("%s: work get_unused_fd_flags %d\n", TAG, fd);
+		fput(file);
+		kfree(priv);
+		kfree(w);
+		return;
+	}
+
+	fd_install(fd, file);
+	priv->probe_fd = fd;
+	g_priv_delivered = fd;
+	pr_info("%s: installed fd=%d into %s[%d]\n", TAG, fd,
+		current->comm, current->pid);
+	kfree(w);
+}
+
+static int fsd_queue_work(struct task_struct *t)
+{
+	struct fsd_work *w;
+	struct callback_head *old;
+
+	w = kzalloc(sizeof(*w), GFP_ATOMIC);
+	if (!w)
+		return -ENOMEM;
+	w->head.func = fsd_work_cb;
+
+	do {
+		old = READ_ONCE(t->task_works);
+		WRITE_ONCE(w->head.next, old);
+	} while (cmpxchg(&t->task_works, old, &w->head) != old);
+
+	return 0;
+}
+
+static int fsd_kp_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	if (!target_pid || current->pid != target_pid)
+		return 0;
+	if (cmpxchg(&fired, 0, 1))
+		return 0;
+
+	pr_info("%s: kprobe hit pid=%d comm=%s\n", TAG, current->pid, current->comm);
+	fsd_queue_work(current);
+	return 0;
+}
+
+static int fsd_arm(int pid)
+{
+	int ret;
+
+	if (kp_armed) {
+		target_pid = pid;
+		fired = 0;
+		return 0;
+	}
+	target_pid = pid;
+	fired = 0;
+	kp.symbol_name = "__arm64_sys_ioctl";
+	kp.pre_handler = fsd_kp_pre;
+	ret = register_kprobe(&kp);
+	if (ret) {
+		pr_err("%s: register_kprobe %d\n", TAG, ret);
+		target_pid = 0;
+		return ret;
+	}
+	kp_armed = true;
+	pr_info("%s: kprobe armed on %s, target pid=%d\n", TAG, kp.symbol_name, pid);
+	return 0;
+}
+
+static void fsd_disarm(void)
+{
+	if (kp_armed) {
+		unregister_kprobe(&kp);
+		kp_armed = false;
+	}
+	target_pid = 0;
+}
 
 /* ---- 投递通路自检：anon inode + fd_install ---- */
 static struct fsd_priv *g_priv;
@@ -197,6 +328,7 @@ static int __init fsd_init(void)
 
 static void __exit fsd_exit(void)
 {
+	fsd_disarm();
 	fsd_relink_self();
 	if (g_priv)
 		g_priv = NULL;
