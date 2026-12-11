@@ -73,8 +73,6 @@ static void fsd_hide_remove(void);
 static unsigned long hide_page;      /* 已执行的 payload 页 base（0 = 无） */
 static unsigned long hide_page_end;  /* 页尾 */
 static bool hide_page_on;            /* 是否隐藏这个页 */
-static bool hide_mod_on = true;      /* 是否隐藏本模块（/proc/modules + kallsyms） */
-static char hide_modname[16] = "fsdkmod";
 
 static void fsd_mark_hidden_page(unsigned long base, unsigned long len)
 {
