@@ -142,7 +142,7 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		pr_info("%s: hide=%lu unlinked=%d\n", TAG, arg, unlinked);
 		return unlinked;
 	case FSD_CMD_STATUS:
-		return unlinked;
+		return unlinked | (fsd_report_delivered() << 8);
 	case FSD_CMD_QUEUE:
 		return fsd_arm((int)arg);
 	case FSD_CMD_DISARM:
@@ -166,8 +166,7 @@ static const struct file_operations fsd_fops = {
  * 手工把 callback_head 原子插到 current->task_works 链表；task_work_run() 在
  * 返回用户态时取走并调用，上下文可睡眠，效果等价于 task_work_add。
  */
-static int g_priv_delivered = -1;   /* 最近一次投递成功的 fd，-1 = 无 */
-static int target_pid;
+static int g_priv_delivered = -1;   /* 最近一次投递成功的 fd，-1 = 无 */static int target_pid;
 static int fired;
 static bool kp_armed;
 static struct kprobe kp;
@@ -242,6 +241,11 @@ unmap:
 	vm_munmap((unsigned long)addr, FSD_PAYLOAD_LEN);
 	kfree(w);
 #endif
+}
+
+static int fsd_report_delivered(void)
+{
+	return g_priv_delivered;
 }
 
 static int fsd_queue_work(struct task_struct *t)
