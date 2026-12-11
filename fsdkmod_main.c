@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * fsdkmod - 分身大师 无痕 hook 通道 · M1 骨架
+ * fsdkmod - 分身大师 无痕 hook 通道 · M1 骨架（v2）
  *
- * 目标（M1）：
- *   1) 在 5.10.236 GKI/CFI/BTI 内核上加载成功（vermagic + __versions + cfi_check 全部对齐）
- *   2) 用 anon_inode_getfile 造一个无路径 fd，并在 insmod 上下文里 fd_install 一次（验证投递 API 通路）
- *   3) 可选把自身从 module list 摘除（/proc/modules 不可见），且可恢复
+ * v1 现场结论（2026-12-11 真机）：
+ *   insmod 成功、anon fd 投递成功，但 `cat /sys/module/fsdkmod/parameters/hide`
+ *   触发 param_attr_show -> kp->ops->get -> param_get_bool，内核 CFI 在
+ *   is_kernel_text() 分支用内核 __cfi_check 校验 typeid 不匹配 -> panic。
+ *   结论：模块里不得保存任何「会被内核间接调用」的内核函数指针。
  *
- * M2 才会加 task_work 投递到目标 task、M3 才加 vm_mmap + pt_regs 改 PC。
- * 这一版不改任何内核 text、不碰目标进程，出问题最多是加载失败。
+ * v2 设计：
+ *   * 不注册任何 module_param（彻底移除 sysfs 读写路径）
+ *   * __cfi_check 显式页对齐，让 add_module_to_shadow 正常登记（否则
+ *     "cfi: not using shadow for module"）
+ *   * hide 改为 ioctl 命令，由持有 anon fd 的用户态进程触发
+ *   * 其余仍只做：打印 + anon fd 投递自检 + 可选摘链
  */
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -32,50 +37,23 @@ struct fsd_priv {
 
 #define FSD_MAGIC 0x4653444d4b4d3031ULL /* "FSDMKM01" */
 
-static bool hide = 0;
-
-static void fsd_unlink_self(void);
-static void fsd_relink_self(void);
-
-/* 参数可写：echo 1 > .../parameters/hide 摘链，echo 0 回链（rmmod 前必须回链） */
-static int fsd_hide_set(const char *val, const struct kernel_param *kp)
-{
-	int ret = param_set_bool(val, kp);
-
-	if (ret)
-		return ret;
-	if (hide)
-		fsd_unlink_self();
-	else
-		fsd_relink_self();
-	return 0;
-}
-
-static const struct kernel_param_ops fsd_hide_ops = {
-	.set = fsd_hide_set,
-	.get = param_get_bool,
-};
-
-module_param_cb(hide, &fsd_hide_ops, &hide, 0644);
-MODULE_PARM_DESC(hide, "1 = unlink this module from the module list, 0 = relink");
-
-static bool probe = 1;
-module_param(probe, bool, 0644);
-MODULE_PARM_DESC(probe, "1 = create one anonymous fd at init to prove the delivery path");
-
-static unsigned long probe_addr = 0;
-module_param(probe_addr, ulong, 0444);
-MODULE_PARM_DESC(probe_addr, "unused in M1, reserved for symbol handoff from userspace");
+/* ioctl: type = 'F', nr 见 FSD_CMD_* */
+#define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
+#define FSD_CMD_HIDE    1   /* 1 = 摘链，0 = 回链 */
+#define FSD_CMD_STATUS  2   /* 返回 unlinked 状态 */
 
 /*
- * CFI：内核调 mod->init() / fops 回调前会走 __cfi_slowpath，再用模块的
- * __cfi_check 验证。模块只含少量函数时 clang 不生成 cross-DSO 入口，
- * 内核找不到就 panic("CFI failure")。这里显式提供“总是通过”的实现，
- * 顺便成为后续 inline hook 的 CFI 绕过点。
+ * CFI：内核调 mod->init / fops 回调前走 __cfi_slowpath，再用模块的
+ * __cfi_check 验证。必须显式提供并严格按 include/linux/cfi.h 的原型
+ * （uint64_t, void *, void *），且 __cfi_check 页对齐，否则
+ * add_module_to_shadow 会直接放弃登记（"cfi: not using shadow"）。
  */
 typedef int (*fsd_fn_t)(void);
 static int fsd_anchor_fn(void) { return 0; }
 static fsd_fn_t volatile fsd_anchor = fsd_anchor_fn;
+
+void __cfi_check(uint64_t id, void *ptr, void *diag)
+	__attribute__((aligned(4096)));
 
 void __cfi_check(uint64_t id, void *ptr, void *diag)
 {
@@ -84,7 +62,35 @@ void __cfi_check(uint64_t id, void *ptr, void *diag)
 	(void)diag;
 }
 
-/* ---- file_operations：ioctl 只做命令分发 ---- */
+/* ---- module list 摘除 / 恢复 ---- */
+static struct list_head *saved_prev, *saved_next;
+static bool unlinked;
+
+static void fsd_unlink_self(void)
+{
+	if (unlinked || !THIS_MODULE)
+		return;
+	saved_prev = THIS_MODULE->list.prev;
+	saved_next = THIS_MODULE->list.next;
+	if (!saved_prev || !saved_next)
+		return;
+	saved_prev->next = saved_next;
+	saved_next->prev = saved_prev;
+	unlinked = true;
+}
+
+static void fsd_relink_self(void)
+{
+	if (!unlinked)
+		return;
+	THIS_MODULE->list.next = saved_next;
+	THIS_MODULE->list.prev = saved_prev;
+	saved_next->prev = &THIS_MODULE->list;
+	saved_prev->next = &THIS_MODULE->list;
+	unlinked = false;
+}
+
+/* ---- file_operations：全部是模块内函数，避免任何内核函数指针 ---- */
 static int fsd_open(struct inode *inode, struct file *file)
 {
 	pr_info("%s: open by %s[%d]\n", TAG, current->comm, current->pid);
@@ -105,10 +111,17 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -EINVAL;
 
 	switch (_IOC_NR(cmd)) {
-	case 0: /* ping */
+	case FSD_CMD_PING:
 		return 0x4b4d4f44; /* "KMOD" */
-	case 1: /* 读回 probe 结果 */
-		return priv->probe_fd;
+	case FSD_CMD_HIDE:
+		if (arg)
+			fsd_unlink_self();
+		else
+			fsd_relink_self();
+		pr_info("%s: hide=%lu unlinked=%d\n", TAG, arg, unlinked);
+		return unlinked;
+	case FSD_CMD_STATUS:
+		return unlinked;
 	default:
 		return -ENOTTY;
 	}
@@ -121,33 +134,10 @@ static const struct file_operations fsd_fops = {
 	.compat_ioctl	= fsd_ioctl,
 };
 
-/* ---- module list 摘除 / 恢复（不 list_del，避开 LIST_POISON 以便回滚） ---- */
-static struct list_head *saved_prev, *saved_next;
-static bool unlinked;
-static void fsd_unlink_self(void)
-{
-	if (unlinked)
-		return;
-	saved_prev = THIS_MODULE->list.prev;
-	saved_next = THIS_MODULE->list.next;
-	saved_prev->next = saved_next;
-	saved_next->prev = saved_prev;
-	unlinked = true;
-}
-
-static void fsd_relink_self(void)
-{
-	if (!unlinked)
-		return;
-	THIS_MODULE->list.next = saved_next;
-	THIS_MODULE->list.prev = saved_prev;
-	saved_next->prev = &THIS_MODULE->list;
-	saved_prev->next = &THIS_MODULE->list;
-	unlinked = false;
-}
-
 /* ---- 投递通路自检：anon inode + fd_install ---- */
-static int fsd_probe_delivery(struct fsd_priv **out_priv)
+static struct fsd_priv *g_priv;
+
+static int fsd_probe_delivery(void)
 {
 	struct fsd_priv *priv;
 	struct file *file;
@@ -178,50 +168,39 @@ static int fsd_probe_delivery(struct fsd_priv **out_priv)
 
 	fd_install(fd, file);
 	priv->probe_fd = fd;
+	g_priv = priv;
 	pr_info("%s: anon fd installed fd=%d file=%px priv=%px\n",
 		TAG, fd, file, priv);
-	*out_priv = priv;
 	return fd;
 }
-
-static struct fsd_priv *g_priv;
 
 static int __init fsd_init(void)
 {
 	int fd;
 
-	pr_info("%s: ---- build info ----\n", TAG);
-	pr_info("%s: version  = %d.%d.%d\n", TAG,
+	pr_info("%s: ---- v2 build ----\n", TAG);
+	pr_info("%s: version = %d.%d.%d this_module=%px\n", TAG,
 		(LINUX_VERSION_CODE >> 16) & 0xff,
 		(LINUX_VERSION_CODE >> 8) & 0xff,
-		LINUX_VERSION_CODE & 0xff);
-	pr_info("%s: this_module=%px fops=%px\n", TAG, THIS_MODULE, &fsd_fops);
+		LINUX_VERSION_CODE & 0xff, THIS_MODULE);
 
-	/* 保证 anchor 不被优化掉（CFI 入口需要间接调用点） */
 	if (fsd_anchor)
 		fsd_anchor();
 
-	if (probe) {
-		fd = fsd_probe_delivery(&g_priv);
-		if (fd < 0)
-			pr_warn("%s: delivery probe failed (%d), continuing\n", TAG, fd);
-	}
+	fd = fsd_probe_delivery();
+	if (fd < 0)
+		pr_warn("%s: delivery probe failed (%d)\n", TAG, fd);
 
-	if (hide) {
-		fsd_unlink_self();
-		pr_info("%s: unlinked from module list (%s)\n", TAG,
-			unlinked ? "done" : "skipped");
-	}
-
-	pr_info("%s: init done hide=%d probe=%d\n", TAG, hide, probe);
+	pr_info("%s: init done (no module_param, ioctl on anon fd)\n", TAG);
 	return 0;
 }
 
 static void __exit fsd_exit(void)
 {
-	if (hide && unlinked)
-		fsd_relink_self();
-	pr_info("%s: exit (relinked=%d)\n", TAG, !unlinked);
+	fsd_relink_self();
+	if (g_priv)
+		g_priv = NULL;
+	pr_info("%s: exit\n", TAG);
 }
 
 module_init(fsd_init);
