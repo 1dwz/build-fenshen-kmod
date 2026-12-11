@@ -60,6 +60,11 @@ static int fsd_hide_install(void);
 static void fsd_hide_remove(void);
 static int fsd_read_result(void);
 static void fsd_collect_in_target(void);
+static bool fsd_track_is(int pid, int fd);
+
+/* 隐藏层统计（ioctl FSD_CMD_HIDESTAT 读） */
+static unsigned long entered;
+static unsigned long mapped_hits;
 
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
@@ -410,8 +415,6 @@ static int fsd_read_result(void)
  * 配合 kprobe 时改 pc 越过函数体可行，但会把 └️map 索引搞乱。
  */
 
-static unsigned long mapped_hits;
-static unsigned long rwx_hits;
 static bool hide_armed;
 
 /* kprobe show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
@@ -428,11 +431,6 @@ static bool hide_armed;
  */
 #define SEQ_COUNT_OFF 0x18UL
 
-static unsigned long mapped_hits;
-static unsigned long rwx_hits;
-static unsigned long hidden_lines;
-static int probe_shows;
-static unsigned long entered;
 static bool hide_armed;
 static unsigned long target_seq;
 static int target_flag;
@@ -590,6 +588,9 @@ static void fsd_hide_remove(void)
  */
 
 static int fsd_report_delivered(void)
+{
+	return g_priv_delivered;
+}
 
 static int fsd_queue_work(struct task_struct *t)
 {
