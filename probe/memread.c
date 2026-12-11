@@ -1,7 +1,7 @@
 /*
- * fsdmem - 读目标进程里的 payload 页（验证 payload 是否真的执行过）
+ * memread - 读目标进程里的 payload 页（验证 payload 是否真的执行过）
  *
- * 用法: ./fsdmem <pid> <addr_hex> [len]
+ * 用法: ./memread <pid> <addr_hex> [len]
  */
 typedef unsigned long u64;
 
@@ -93,7 +93,7 @@ int cmain(long *sp)
 	int n;
 
 	if (argc < 3) {
-		puts_("usage: fsdmem <pid> <addr_hex> [len]\n");
+		puts_("usage: memread <pid> <addr_hex> [len]\n");
 		return 1;
 	}
 	pid = parsedec(argv[1]);

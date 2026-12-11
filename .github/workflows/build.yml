@@ -140,8 +140,8 @@ jobs:
           b = open('payload/payload.bin','rb').read()
           with open('payload_blob.h','w') as f:
               f.write('/* auto-generated from payload/payload.bin */\n')
-              f.write('#define FSD_PAYLOAD_LEN %d\n' % len(b))
-              f.write('static const unsigned char fsd_payload_bin[] = {')
+              f.write('#define mh_PAYLOAD_LEN %d\n' % len(b))
+              f.write('static const unsigned char mh_payload_bin[] = {')
               f.write(','.join(str(x) for x in b))
               f.write('};\n')
           print('payload len =', len(b), 'slot_off =', len(b)-8)
@@ -157,14 +157,14 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE"
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
-            -o probe/fsdprobe probe/start.S probe/fsdprobe.c
+            -o probe/memprobe probe/start.S probe/memprobe.c
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
-            -o probe/fsdmem probe/start.S probe/fsdmem.c
+            -o probe/memread probe/start.S probe/memread.c
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
-            -o probe/fsdd probe/start.S probe/fsdd.c
+            -o probe/memd probe/start.S probe/memd.c
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
-            -o probe/fsdrun probe/start.S probe/fsdrun.c
-          file probe/fsdprobe probe/fsdmem probe/fsdd probe/fsdrun
+            -o probe/memrun probe/start.S probe/memrun.c
+          file probe/memprobe probe/memread probe/memd probe/memrun
           ls -l probe/
 
       # ---------- 保存缓存 ----------
@@ -192,14 +192,14 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fsdkmod-ko
+          name: memhelper-ko
           path: |
             *.ko
             *.mod
-            probe/fsdprobe
-            probe/fsdmem
-            probe/fsdd
-            probe/fsdrun
+            probe/memprobe
+            probe/memread
+            probe/memd
+            probe/memrun
             payload/payload.bin
           if-no-files-found: error
           retention-days: 1

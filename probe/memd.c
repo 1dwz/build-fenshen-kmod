@@ -1,5 +1,5 @@
 /*
- * fsdd - 常驻探针（纯 syscall，无 libc，静态 aarch64）
+ * memd - 常驻探针（纯 syscall，无 libc，静态 aarch64）
  *
  * 为什么需要常驻：模块是单例，finit_module 每次都会占位；探针一退出，
  * anon fd 随进程销毁，下一个探针再 finit_module 就是 -EEXIST。
@@ -92,13 +92,14 @@ static long atoi_(const char *s)
 	return v;
 }
 
-static int fdeq(const char *a, const char *b)
-{
-	while (*a && *b) { if (*a++ != *b++) return 0; }
-	return *a == *b;
-}
 
-static int find_anon_fd(const char *target)
+/*
+ * 找自己的那个匿名 fd：**不看 anon inode 的名字**。
+ * tag 一换（比如换成系统里本来就有一堆的 dmabuf），按名字匹配就会撞到别人的 fd；
+ * 而且那名字只写在 readlink 里，随时可变。改用 ioctl PING 的返回值判定：
+ * 先把 readlink 以 "anon_inode:" 开头的筛出来，再逐个验，不对每个 fd 乱 ioctl。
+ */
+static int find_anon_fd(void)
 {
 	char path[32];
 	char buf[128];
@@ -121,7 +122,9 @@ static int find_anon_fd(const char *target)
 		r = sys_readlinkat(AT_FDCWD, path, buf, sizeof(buf) - 1);
 		if (r <= 0) continue;
 		buf[r] = 0;
-		if (fdeq(buf, target)) return fd;
+		if (buf[0] != 'a' || buf[1] != 'n') continue;   /* anon_inode:... */
+		if (sys_ioctl(fd, 0x4600UL, 0) == 0x4b4d4f44L)
+			return fd;
 	}
 	return -1;
 }
@@ -164,83 +167,83 @@ int cmain(long *sp)
 	int kfd, mfd;
 	long rc;
 
-	puts_("[fsdd] pid=");
+	puts_("[memd] pid=");
 	putdec(sys_getpid());
 	puts_("\n");
 
 	if (argc < 2) {
-		puts_("[fsdd] usage: fsdd <module.ko>\n");
+		puts_("[memd] usage: memd <module.ko>\n");
 		return 1;
 	}
 	ko = argv[1];
 
 	kfd = (int)sys_openat(AT_FDCWD, ko, 0);
 	if (kfd < 0) {
-		puts_("[fsdd] open ko failed "); putdec(kfd); puts_("\n");
+		puts_("[memd] open ko failed "); putdec(kfd); puts_("\n");
 		return 2;
 	}
 	rc = sys_finit(kfd, "", 0);
-	puts_("[fsdd] finit_module rc="); putdec(rc); puts_("\n");
+	puts_("[memd] finit_module rc="); putdec(rc); puts_("\n");
 	if (rc != 0 && rc != -17)   /* -17 = 已加载，可以继续用已有 fd */
 		return 3;
 
-	mfd = find_anon_fd("anon_inode:fsdkmod");
-	puts_("[fsdd] anon fd="); putdec(mfd); puts_("\n");
+	mfd = find_anon_fd();
+	puts_("[memd] anon fd="); putdec(mfd); puts_("\n");
 	if (mfd < 0) {
-		puts_("[fsdd] anon fd not found\n");
+		puts_("[memd] anon fd not found\n");
 		return 4;
 	}
 
 	rc = sys_ioctl(mfd, 0x4600UL, 0);
-	puts_("[fsdd] ping rc="); puthex((u64)rc); puts_("\n");
+	puts_("[memd] ping rc="); puthex((u64)rc); puts_("\n");
 
 	/* 默认就装上 maps 过滤 kprobe */
 	rc = sys_ioctl(mfd, 0x4607UL, 0);
-	puts_("[fsdd] armhide rc="); putdec(rc); puts_("\n");
+	puts_("[memd] armhide rc="); putdec(rc); puts_("\n");
 
-	puts_("[fsdd] ready. cmds: t <pid> | r | s | q\n");
+	puts_("[memd] ready. cmds: t <pid> | r | s | q\n");
 
 	for (;;) {
 		int n = readline(cmd, sizeof(cmd));
 
 		if (n <= 0) {
-			puts_("[fsdd] eof, exit\n");
+			puts_("[memd] eof, exit\n");
 			break;
 		}
 		if (cmd[0] == 'q') {
-			puts_("[fsdd] quit\n");
+			puts_("[memd] quit\n");
 			break;
 		}
 		if (cmd[0] == 'h') {
 			rc = sys_ioctl(mfd, 0x4609UL, 0);   /* HIDESTAT */
-			puts_("[fsdd] hidestat="); puthex((u64)rc); puts_("\n");
+			puts_("[memd] hidestat="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'g') {
 			rc = sys_ioctl(mfd, 0x460aUL, 0);   /* REFHITS */
-			puts_("[fsdd] refhits="); putdec(rc); puts_("\n");
+			puts_("[memd] refhits="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'b') {
 			rc = sys_ioctl(mfd, 0x460bUL, 0);   /* BADSTAT */
-			puts_("[fsdd] badstat="); puthex((u64)rc); puts_("\n");
+			puts_("[memd] badstat="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'k') {
 			rc = sys_ioctl(mfd, 0x460cUL, 0);   /* KSYMARM */
-			puts_("[fsdd] ksymarm rc="); putdec(rc); puts_("\n");
+			puts_("[memd] ksymarm rc="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'm') {
 			rc = sys_ioctl(mfd, 0x460dUL, 0);   /* KSYMHITS */
-			puts_("[fsdd] ksymhits="); putdec(rc); puts_("\n");
+			puts_("[memd] ksymhits="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'x') {
 			long on = atoi_(&cmd[2]);
 
 			rc = sys_ioctl(mfd, 0x460fUL, (unsigned long)on);  /* SYSFS */
-			puts_("[fsdd] sysfs hide on="); putdec(on);
+			puts_("[memd] sysfs hide on="); putdec(on);
 			puts_(" rc="); putdec(rc); puts_("\n");
 			continue;
 		}
@@ -248,7 +251,7 @@ int cmain(long *sp)
 			long on = atoi_(&cmd[2]);
 
 			rc = sys_ioctl(mfd, 0x4601UL, (unsigned long)on);  /* HIDE 摘链/回链 */
-			puts_("[fsdd] unlink on="); putdec(on);
+			puts_("[memd] unlink on="); putdec(on);
 			puts_(" rc="); putdec(rc); puts_("\n");
 			continue;
 		}
@@ -256,24 +259,24 @@ int cmain(long *sp)
 			long on = atoi_(&cmd[2]);
 
 			rc = sys_ioctl(mfd, on ? 0x4610UL : 0x4612UL, 0);  /* MODHIDE / MODHOFF */
-			puts_("[fsdd] modhide on="); putdec(on);
+			puts_("[memd] modhide on="); putdec(on);
 			puts_(" rc="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'p') {
 			rc = sys_ioctl(mfd, 0x4611UL, 0);                  /* MODHITS */
-			puts_("[fsdd] modhits="); puthex((u64)rc);
+			puts_("[memd] modhits="); puthex((u64)rc);
 			puts_(" (hidden|entered<<16|jt<<23)\n");
 			continue;
 		}
 		if (cmd[0] == 'z') {
 			rc = sys_ioctl(mfd, 0x4614UL, 0);                  /* UNSTEALTH */
-			puts_("[fsdd] unstealth rc="); putdec(rc); puts_("\n");
+			puts_("[memd] unstealth rc="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'l') {
 			rc = sys_ioctl(mfd, 0x4613UL, 0);                  /* HIDEPGS */
-			puts_("[fsdd] hidepgs="); puthex((u64)rc); puts_("\n");
+			puts_("[memd] hidepgs="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 's') {
@@ -282,21 +285,21 @@ int cmain(long *sp)
 		}
 		if (cmd[0] == 'r') {
 			rc = sys_ioctl(mfd, 0x4603UL, 0);   /* QUEUE arg=0 → 只读结果 */
-			puts_("[fsdd] read_result rc="); putdec(rc); puts_("\n");
+			puts_("[memd] read_result rc="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 't') {
 			long pid = atoi_(&cmd[2]);
 
-			if (pid <= 0) { puts_("[fsdd] need pid\n"); continue; }
+			if (pid <= 0) { puts_("[memd] need pid\n"); continue; }
 			rc = sys_ioctl(mfd, 0x4603UL, (unsigned long)pid);
-			puts_("[fsdd] queue pid="); putdec(pid);
+			puts_("[memd] queue pid="); putdec(pid);
 			puts_(" rc="); putdec(rc); puts_("\n");
 			rc = sys_ioctl(mfd, 0x4600UL, 0);   /* 触发 kprobe */
-			puts_("[fsdd] trigger rc="); puthex((u64)rc); puts_("\n");
+			puts_("[memd] trigger rc="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
-		puts_("[fsdd] unknown cmd\n");
+		puts_("[memd] unknown cmd\n");
 	}
 
 	return 0;

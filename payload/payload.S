@@ -1,5 +1,5 @@
 /*
- * fsd payload stub —— 在目标进程上下文执行，执行完精确跳回原 pc。
+ * payload stub —— 在目标进程上下文执行，执行完精确跳回原 pc。
  *
  * 契约（内核侧必须遵守）：
  *   - 内核把它复制到一个 RWX 匿名页，并把原 pt_regs.pc 写到 [addr + len - 8]
@@ -8,13 +8,13 @@
  *
  * 动作（全部是「不依赖任何 syscall」的风格，避开 App 的 seccomp 局限）：
  *   1) 直接读 TPIDR_EL0 拿 current->_tid，写进本条 result word（slot2）
- *   2) slot3 写 0x50445346332e3156（"FSD3.1V" 标记，内核侧读回校验）
+ *   2) slot3 写一个无意义的校验字（内容不指向任何用途）
  *   本机实测：目标进程 seccomp 会拦 openat/write，所以不做任何 fs 操作。
  */
 	.text
-	.global fsd_payload
-	.type fsd_payload, %function
-fsd_payload:
+	.global mh_payload
+	.type mh_payload, %function
+mh_payload:
 	sub	sp, sp, #(22 * 8)
 	stp	x0,  x1,  [sp, #0]
 	stp	x2,  x3,  [sp, #16]
@@ -30,14 +30,14 @@ fsd_payload:
 
 	/* TPIDR_EL0 = current->_tid */
 	mrs	x5, tpidr_el0
-	adr	x6, fsd_result
+	adr	x6, mh_result
 	str	x5, [x6]
 
-	/* 第二个结果字：魔数 */
-	movz	x7, #0x4653
-	movk	x7, #0x4433, lsl #16
-	movk	x7, #0x2e31, lsl #32
-	movk	x7, #0x5620, lsl #48
+	/* 第二个结果字：无意义校验字（刻意不用可读 ASCII） */
+	movz	x7, #0x7081
+	movk	x7, #0x5E6F, lsl #16
+	movk	x7, #0x3C4D, lsl #32
+	movk	x7, #0x1A2B, lsl #48
 	str	x7, [x6, #8]
 
 	/* 恢复 */
@@ -55,14 +55,14 @@ fsd_payload:
 	add	sp, sp, #(22 * 8)
 
 	/* 跳回原 pc */
-	adr	x17, fsd_slot
+	adr	x17, mh_slot
 	ldr	x16, [x17]
 	br	x16
 
 	.balign 8
-fsd_result:
+mh_result:
 	.quad	0			/* slot2: 期望 = target->_tid */
-	.quad	0			/* slot3: 期望 = 0x56202e3144335346 */
-fsd_slot:
+	.quad	0			/* slot3: 期望 = 0x1A2B3C4D5E6F7081 */
+mh_slot:
 	.quad	0			/* slot1: 内核写入原 pc */
-	.size fsd_payload, .-fsd_payload
+	.size mh_payload, .-mh_payload

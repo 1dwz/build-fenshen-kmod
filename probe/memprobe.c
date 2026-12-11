@@ -1,11 +1,11 @@
 /*
- * fsdprobe - 用户态探针（纯 syscall，无 libc，静态 aarch64）
+ * memprobe - 用户态探针（纯 syscall，无 libc，静态 aarch64）
  *
  * 为什么自己调 finit_module：模块 init 里 fd_install(current) 的 current 就是
  * 调用 insmod 的进程。用 insmod 工具加载 → fd 落在 insmod 进程里，进程退出就没了。
  * 本探针自己加载，anon fd 直接落在自己身上，之后就能 ioctl 控制。
  *
- * 用法: ./fsdprobe /data/local/tmp/fsdkmod.ko
+ * 用法: ./memprobe /data/local/tmp/memhelper.ko
  */
 typedef unsigned long u64;
 
@@ -116,7 +116,7 @@ static long atoi_(const char *s)
 	return v;
 }
 
-static int fdeq(const char *a, const char *b)
+static int fdeq_unused(const char *a, const char *b)
 {
 	while (*a && *b) {
 		if (*a++ != *b++)
@@ -125,8 +125,8 @@ static int fdeq(const char *a, const char *b)
 	return *a == *b;
 }
 
-/* 在 /proc/self/fd 里找 "anon_inode:<name>" */
-static int find_anon_fd(const char *target)
+/* 找自己的模块 fd：按 ioctl PING 的返回值判定，不依赖 anon inode 的名字 */
+static int find_anon_fd(void)
 {
 	char path[32];
 	char buf[128];
@@ -152,7 +152,7 @@ static int find_anon_fd(const char *target)
 		if (r <= 0)
 			continue;
 		buf[r] = 0;
-		if (fdeq(buf, target))
+		if ((buf[0]=='a' && buf[1]=='n' && sys_ioctl(fd, 0x4600UL, 0) == 0x4b4d4f44L))
 			return fd;
 	}
 	return -1;
@@ -171,7 +171,7 @@ int cmain(long *sp)
 	puts("\n");
 
 	if (argc < 2) {
-		puts("[probe] usage: fsdprobe <module.ko>\n");
+		puts("[probe] usage: memprobe <module.ko>\n");
 		return 1;
 	}
 	ko = argv[1];
@@ -195,7 +195,7 @@ int cmain(long *sp)
 		/* EEXIST(17) 或其它：仍然尝试找 fd */
 	}
 
-	mfd = find_anon_fd("anon_inode:fsdkmod");
+	mfd = find_anon_fd();
 	puts("[probe] anon fd=");
 	putdec(mfd);
 	puts("\n");

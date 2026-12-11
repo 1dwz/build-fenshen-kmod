@@ -1,5 +1,5 @@
 /*
- * fsdrun - 单进程一次跑完（纯 syscall，静态 aarch64）
+ * memrun - 单进程一次跑完（纯 syscall，静态 aarch64）
  *
  * 为什么这样设计：anon_inode fd 只属于加载它的进程。探针一退出，
  * 模块虽留在内核里但没人能 ioctl（finit_module 只会 -EEXIST）。
@@ -7,7 +7,7 @@
  *
  * 流程：
  *   1. finit_module 加载
- *   2. 在 /proc/self/fd 里找到 anon_inode:fsdkmod
+ *   2. 在 /proc/self/fd 里找到能响应 PING 的匿名 fd
  *   3. ARMHIDE 装 maps 过滤 kretprobe
  *   4. QUEUE <target_pid>  → 等目标进程下一次 ioctl 时被 kprobe 命中
  *   5. 触发：本进程发一次 ioctl，但 kprobe 只认 target_pid，所以要
@@ -16,7 +16,7 @@
  *   6. 读回结果 RESULT，随后设 hide_page（在 ioctl 内完成）
  *   7. 读 /proc/<pid>/maps 并打印，由外部比对
  *
- * 用法: fsdrun <module.ko> <target_pid>
+ * 用法: memrun <module.ko> <target_pid>
  */
 typedef unsigned long u64;
 
@@ -73,9 +73,9 @@ static void putdec(long v)
 	puts_(&b[i]);
 }
 static long atoi_(const char *s) { long v = 0; while (*s >= '0' && *s <= '9') v = v*10 + (*s++ - '0'); return v; }
-static int fdeq(const char *a, const char *b) { while (*a && *b) { if (*a++ != *b++) return 0; } return *a == *b; }
+static int fdeq_unused(const char *a, const char *b) { while (*a && *b) { if (*a++ != *b++) return 0; } return *a == *b; }
 
-static int find_anon_fd(const char *target)
+static int find_anon_fd(void)
 {
 	char path[32]; char buf[128]; int fd;
 	for (fd = 3; fd < 256; fd++) {
@@ -91,7 +91,7 @@ static int find_anon_fd(const char *target)
 		r = sys_readlinkat(AT_FDCWD, path, buf, sizeof(buf) - 1);
 		if (r <= 0) continue;
 		buf[r] = 0;
-		if (fdeq(buf, target)) return fd;
+		if ((buf[0]=='a' && buf[1]=='n' && sys_ioctl(fd, 0x4600UL, 0) == 0x4b4d4f44L)) return fd;
 	}
 	return -1;
 }
@@ -146,7 +146,7 @@ int cmain(long *sp)
 	int i;
 
 	puts_("[run] me="); putdec(sys_getpid()); puts_("\n");
-	if (argc < 3) { puts_("[run] usage: fsdrun <ko> <target_pid>\n"); return 1; }
+	if (argc < 3) { puts_("[run] usage: memrun <ko> <target_pid>\n"); return 1; }
 	ko = argv[1];
 	tpid = atoi_(argv[2]);
 	puts_("[run] target="); putdec(tpid); puts_("\n");
@@ -157,7 +157,7 @@ int cmain(long *sp)
 	puts_("[run] finit rc="); putdec(rc); puts_("\n");
 	if (rc != 0 && rc != -17) return 3;
 
-	mfd = find_anon_fd("anon_inode:fsdkmod");
+	mfd = find_anon_fd();
 	puts_("[run] anon fd="); putdec(mfd); puts_("\n");
 	if (mfd < 0) { puts_("[run] no anon fd\n"); return 4; }
 
