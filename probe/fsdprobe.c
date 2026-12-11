@@ -225,7 +225,10 @@ int cmain(long *sp)
 		putdec(rc);
 		puts("\n");
 
-		/* 一次 ioctl 触发 kprobe；返回用户态时 task_work 回调投递 fd */
+		/*
+		 * 一次 ioctl 触发 kprobe；syscall 返回用户态时回调会把当前
+		 * 任务的 pc 改成 payload 入口，于是 payload 就在目标进程里跑了。
+		 */
 		rc = sys_ioctl(mfd, 0x4600UL /* PING -> 触发 */, 0);
 		puts("[probe] trigger rc=");
 		puthex((u64)rc);

@@ -6,8 +6,10 @@
  *   - 内核把 task_pt_regs(current)->pc 改成 addr
  *   - 本 stub 自己保存/恢复全部 caller-saved 与 x18/x29/x30，最后 br 回原 pc
  *
- * 动作：在 /sdcard/fsd_hit 写一行 "FSDP\n"（App 有 sdcard 权限），
- *       用于证明「我们的机器码确实在目标进程里跑过」。
+ * 动作（全部是「不依赖任何 syscall」的风格，避开 App 的 seccomp 局限）：
+ *   1) 直接读 TPIDR_EL0 拿 current->_tid，写进本条 result word（slot2）
+ *   2) slot3 写 0x50445346332e3156（"FSD3.1V" 标记，内核侧读回校验）
+ *   本机实测：目标进程 seccomp 会拦 openat/write，所以不做任何 fs 操作。
  */
 	.text
 	.global fsd_payload
@@ -26,28 +28,19 @@ fsd_payload:
 	stp	x18, x29, [sp, #144]
 	str	x30,      [sp, #160]
 
-	/* openat(AT_FDCWD, "/sdcard/fsd_hit", O_WRONLY|O_CREAT|O_TRUNC, 0600) */
-	mov	x0, #-100
-	adr	x1, fsd_path
-	mov	x2, #0x241		/* O_WRONLY|O_CREAT|O_TRUNC */
-	mov	x3, #0x180		/* 0600 */
-	mov	x8, #56			/* __NR_openat */
-	svc	#0
-	mov	x4, x0			/* fd（x4 已保存，可安全占用） */
+	/* TPIDR_EL0 = current->_tid */
+	mrs	x5, tpidr_el0
+	adr	x6, fsd_result
+	str	x5, [x6]
 
-	/* write(fd, "FSDP\n", 5) */
-	mov	x0, x4
-	adr	x1, fsd_msg
-	mov	x2, #5
-	mov	x8, #64			/* __NR_write */
-	svc	#0
+	/* 第二个结果字：魔数 */
+	movz	x7, #0x4653
+	movk	x7, #0x4433, lsl #16
+	movk	x7, #0x2e31, lsl #32
+	movk	x7, #0x5620, lsl #48
+	str	x7, [x6, #8]
 
-	/* close(fd) */
-	mov	x0, x4
-	mov	x8, #57			/* __NR_close */
-	svc	#0
-
-	/* 恢复寄存器 */
+	/* 恢复 */
 	ldp	x0,  x1,  [sp, #0]
 	ldp	x2,  x3,  [sp, #16]
 	ldp	x4,  x5,  [sp, #32]
@@ -61,17 +54,15 @@ fsd_payload:
 	ldr	x30,      [sp, #160]
 	add	sp, sp, #(22 * 8)
 
-	/* 跳回原 pc：slot 固定在本 bin 末尾 8 字节 */
+	/* 跳回原 pc */
 	adr	x17, fsd_slot
 	ldr	x16, [x17]
 	br	x16
 
-fsd_path:
-	.asciz	"/sdcard/fsd_hit"
 	.balign 8
-fsd_msg:
-	.ascii	"FSDP\n"
-	.balign 8
+fsd_result:
+	.quad	0			/* slot2: 期望 = target->_tid */
+	.quad	0			/* slot3: 期望 = 0x56202e3144335346 */
 fsd_slot:
-	.quad	0			/* 内核在此写入原 pc */
+	.quad	0			/* slot1: 内核写入原 pc */
 	.size fsd_payload, .-fsd_payload
