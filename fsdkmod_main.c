@@ -55,6 +55,7 @@ struct fsd_priv {
 static int fsd_arm(int pid);
 static void fsd_disarm(void);
 static int fsd_report_delivered(void);
+static void fsd_read_result(void);
 
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
