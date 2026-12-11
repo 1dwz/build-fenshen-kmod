@@ -326,8 +326,6 @@ static void fsd_read_result(void)
 
 static unsigned long mapped_hits;
 static unsigned long rwx_hits;
-static unsigned long last_seq_m;
-static unsigned long last_map_pid;
 static struct kprobe kp_map;
 static bool hide_armed;
 
