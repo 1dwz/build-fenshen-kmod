@@ -205,6 +205,11 @@ int cmain(long *sp)
 			puts_("[fsdd] quit\n");
 			break;
 		}
+		if (cmd[0] == 'h') {
+			rc = sys_ioctl(mfd, 0x4609UL, 0);   /* HIDESTAT */
+			puts_("[fsdd] hidestat="); puthex((u64)rc); puts_("\n");
+			continue;
+		}
 		if (cmd[0] == 's') {
 			status(mfd);
 			continue;
