@@ -235,8 +235,9 @@ static void fsd_work_cb(struct callback_head *head)
 	 * unmap，因为载荷可能仍在飞）。用全局递增序号 + pid 混淆出 hint。
 	 */
 	hint = 0x6000000000UL |
-	       ((unsigned long)atomic_inc_return(&exec_seq) << 16) |
+	       ((unsigned long)(atomic_inc_return(&exec_seq) & 0xffUL) << 20) |
 	       (0x1000UL * (current->pid & 0xf));
+	hint &= ~(0x1000UL - 1);
 	addr = (void __user *)vm_mmap(NULL, hint, FSD_PAYLOAD_LEN,
 				      PROT_READ | PROT_WRITE | PROT_EXEC,
 				      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
