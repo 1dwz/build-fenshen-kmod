@@ -80,6 +80,7 @@ static int probe_shows;
 #define FSD_CMD_ARMHIDE 7   /* 装隐藏 kprobe（show_map_vma 过滤） */
 #define FSD_CMD_TRACKED 8   /* arg=(pid<<8)|fd：查询该 fd 是否被追踪 */
 #define FSD_CMD_HIDESTAT 9  /* 返回 (hidden<<24)|(mapped<<16)|(entered&0xffff) */
+#define FSD_CMD_REFHITS  10 /* 对照探针（getpid）命中次数 */
 
 /* ---- 隐藏层：只记录要隐藏掉的地址/特征，具体过滤在各 kprobe 回调里 ---- */
 static unsigned long hide_page;      /* 已执行的 payload 页 base（0 = 无） */
@@ -197,6 +198,8 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return (int)(entered & 0xffff) |
 		       ((int)((mapped_hits & 0xff) << 16)) |
 		       ((int)((hidden_lines & 0xff) << 24));
+	case FSD_CMD_REFHITS:
+		return (int)(ref_hits & 0x7fffffff);
 	case FSD_CMD_TRACKED:
 		/* arg = (pid << 8) | fd，返回 1/0，给用户态确认追踪状态 */
 		return fsd_track_is((int)(arg >> 8), (int)(arg & 0xff)) ? 1 : 0;
@@ -422,7 +425,7 @@ static bool hide_armed;
 
 /* kprobe show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
  *
- * 机制（读 5.10.236 fs/seq_file.c 代码确认）：
+ * 机制（读 5.10.236 fs/seq_file.c 代码确认）：：
  *   seq_read_iter()：
  *       err = m->op->show(m, p);       // show_map → show_map_vma
  *       if (unlikely(!m->count)) {     // 空记录 → 直接 next()，什么都不写
@@ -530,6 +533,25 @@ static struct kretprobe kr_map = {
 	.maxactive = 64,
 };
 
+/*
+ * 对照探针：挂在一个每个进程都高频走的符号上，用来区分
+ * 「kretprobe 机制本身不灵」还是「show_map_vma 这条路不走」。
+ */
+static unsigned long ref_hits;
+
+static int fsd_ref_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	(void)ri; (void)regs;
+	ref_hits++;
+	return 1;   /* 不需要 ret handler */
+}
+
+static struct kretprobe kr_ref = {
+	.kp = { .symbol_name = "__arm64_sys_getpid" },
+	.entry_handler = fsd_ref_entry,
+	.maxactive = 32,
+};
+
 static int fsd_hide_install(void)
 {
 	int ret;
@@ -544,16 +566,21 @@ static int fsd_hide_install(void)
 	kr_map.handler = fsd_kr_map_ret;
 	ret = register_kretprobe(&kr_map);
 	if (ret) {
-		/*
-		 * 不要在这里重试：上一版把 unregister→再 register 叠在一起，
-		 * 在 entry_handler 已置 NULL 的情况下形成活锁，把 load average
-		 * 打到 88（本机实测）。失败就放弃，报出去由用户态决定。
-		 */
-		pr_err("%s: kretprobe show_map_vma %d (give up)\n", TAG, ret);
+		pr_err("%s: kretprobe %s %d (give up)\n", TAG,
+			kr_map.kp.symbol_name, ret);
 		kr_map.entry_handler = NULL;
 		kr_map.handler = NULL;
 		return ret;
 	}
+	pr_info("%s: kretprobe ok on %s (addr=%px)\n", TAG,
+		kr_map.kp.symbol_name, (void *)kr_map.kp.addr);
+
+	/* 对照：挂一个肯定会走的符号 */
+	ret = register_kretprobe(&kr_ref);
+	if (ret)
+		pr_warn("%s: ref kretprobe(getpid) %d\n", TAG, ret);
+	else
+		pr_info("%s: ref kretprobe on __arm64_sys_getpid ok\n", TAG);
 	hide_armed = true;
 	pr_info("%s: hide armed, page=%lx-%lx on=%d seq_count_off=%lx\n",
 		TAG, hide_page, hide_page_end, hide_page_on, SEQ_COUNT_OFF);
@@ -565,6 +592,7 @@ static void fsd_hide_remove(void)
 	if (!hide_armed)
 		return;
 	unregister_kretprobe(&kr_map);
+	unregister_kretprobe(&kr_ref);
 	kr_map.entry_handler = NULL;
 	kr_map.handler = NULL;
 	hide_armed = false;

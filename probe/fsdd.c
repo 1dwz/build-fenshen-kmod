@@ -210,6 +210,11 @@ int cmain(long *sp)
 			puts_("[fsdd] hidestat="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
+		if (cmd[0] == 'g') {
+			rc = sys_ioctl(mfd, 0x460aUL, 0);   /* REFHITS */
+			puts_("[fsdd] refhits="); putdec(rc); puts_("\n");
+			continue;
+		}
 		if (cmd[0] == 's') {
 			status(mfd);
 			continue;
