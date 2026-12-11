@@ -126,6 +126,28 @@ jobs:
           cat include/config/kernel.release
           printf 'SECTIONS\n{\n\t__cfi_jt_start = .;\n\t.cfi_jt : { *(.cfi_jt) }\n\t__cfi_jt_end = .;\n}\n' > scripts/module.lds
 
+      # payload stub：必须在 build module 之前，因为模块要把 raw bin embed 进去
+      - name: build payload stub + header
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          aarch64-linux-gnu-gcc -nostdlib -c -O2 -o payload/payload.o payload/payload.S
+          aarch64-linux-gnu-objcopy -O binary --only-section=.text payload/payload.o payload/payload.bin
+          ls -l payload/payload.bin
+          echo "--- symbols ---"; aarch64-linux-gnu-nm payload/payload.o
+          echo "--- disasm (head) ---"; aarch64-linux-gnu-objdump -d payload/payload.o | head -20
+          echo "--- slot check ---"; xxd payload/payload.bin | tail -2
+          python3 - <<'PY'
+          b = open('payload/payload.bin','rb').read()
+          with open('payload_blob.h','w') as f:
+              f.write('/* auto-generated from payload/payload.bin */\n')
+              f.write('#define FSD_PAYLOAD_LEN %d\n' % len(b))
+              f.write('static const unsigned char fsd_payload_bin[] = {')
+              f.write(','.join(str(x) for x in b))
+              f.write('};\n')
+          print('payload len =', len(b), 'slot_off =', len(b)-8)
+          PY
+          cat payload_blob.h | head -3
+
       - name: build module
         run: |
           cd "$RUNNER_TEMP/k"
@@ -138,6 +160,8 @@ jobs:
             -o probe/fsdprobe probe/start.S probe/fsdprobe.c
           file probe/fsdprobe
           ls -l probe/fsdprobe
+
+      - name: inspect
 
       # ---------- 保存缓存 ----------
       - name: save clang cache
@@ -169,5 +193,6 @@ jobs:
             *.ko
             *.mod
             probe/fsdprobe
+            payload/payload.bin
           if-no-files-found: error
           retention-days: 1
