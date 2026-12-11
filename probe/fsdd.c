@@ -11,9 +11,10 @@
  *   s           打印状态
  *   x <0|1>     隐藏 / 重建 /sys/module/<name>
  *   u <0|1>     摘链 / 回链 modules 链表（摘链连带清 /proc/kallsyms）
- *   o <0|1>     装 / 卸 /proc/modules 行过滤
- *   p           读 /proc/modules 过滤命中数
+ *   o <0|1>     装 / 卸 /proc/modules 行过滤（本体 + .cfi_jt 各一条）
+ *   p           读 /proc/modules 过滤命中数（hidden|entered<<16|jt<<23）
  *   l           读已登记隐藏页组数（low8=cnt high8=dropped）
+ *   z           一键恢复全部痕迹开关（卸载前必须先走这条）
  *   q           退出（模块留在内核里）
  */
 typedef unsigned long u64;
@@ -261,7 +262,13 @@ int cmain(long *sp)
 		}
 		if (cmd[0] == 'p') {
 			rc = sys_ioctl(mfd, 0x4611UL, 0);                  /* MODHITS */
-			puts_("[fsdd] modhits="); putdec(rc); puts_("\n");
+			puts_("[fsdd] modhits="); puthex((u64)rc);
+			puts_(" (hidden|entered<<16|jt<<23)\n");
+			continue;
+		}
+		if (cmd[0] == 'z') {
+			rc = sys_ioctl(mfd, 0x4614UL, 0);                  /* UNSTEALTH */
+			puts_("[fsdd] unstealth rc="); putdec(rc); puts_("\n");
 			continue;
 		}
 		if (cmd[0] == 'l') {
