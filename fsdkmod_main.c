@@ -221,6 +221,13 @@ static int fsd_queue_work(struct task_struct *t)
 		WRITE_ONCE(w->head.next, old);
 	} while (cmpxchg(&t->task_works, old, &w->head) != old);
 
+	/*
+	 * 关键：task_work_add() 内部除了插链还会 set_notify_resume()，
+	 * 否则 exit_to_user_mode_loop 看不到 TIF_NOTIFY_RESUME，永远不调
+	 * task_work_run()——只插链的话回调永远不会执行（本机实测过）。
+	 */
+	set_tsk_thread_flag(t, TIF_NOTIFY_RESUME);
+
 	return 0;
 }
 
