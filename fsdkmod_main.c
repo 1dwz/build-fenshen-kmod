@@ -477,12 +477,6 @@ static int fsd_kp_map_pre(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
-	mapped_hits++;
-	target_seq = m;
-	target_flag = 1;
-	return 0;
-}
-
 /* kretprobe：show_map_vma 已返回，把这一行的 count 清零 */
 static int fsd_kr_map_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
