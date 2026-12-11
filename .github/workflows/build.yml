@@ -162,7 +162,9 @@ jobs:
             -o probe/fsdmem probe/start.S probe/fsdmem.c
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
             -o probe/fsdd probe/start.S probe/fsdd.c
-          file probe/fsdprobe probe/fsdmem probe/fsdd
+          aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
+            -o probe/fsdrun probe/start.S probe/fsdrun.c
+          file probe/fsdprobe probe/fsdmem probe/fsdd probe/fsdrun
           ls -l probe/
 
       # ---------- 保存缓存 ----------
@@ -197,6 +199,7 @@ jobs:
             probe/fsdprobe
             probe/fsdmem
             probe/fsdd
+            probe/fsdrun
             payload/payload.bin
           if-no-files-found: error
           retention-days: 1
