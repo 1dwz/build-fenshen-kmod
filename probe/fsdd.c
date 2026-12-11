@@ -220,6 +220,16 @@ int cmain(long *sp)
 			puts_("[fsdd] badstat="); puthex((u64)rc); puts_("\n");
 			continue;
 		}
+		if (cmd[0] == 'k') {
+			rc = sys_ioctl(mfd, 0x460cUL, 0);   /* KSYMARM */
+			puts_("[fsdd] ksymarm rc="); putdec(rc); puts_("\n");
+			continue;
+		}
+		if (cmd[0] == 'm') {
+			rc = sys_ioctl(mfd, 0x460dUL, 0);   /* KSYMHITS */
+			puts_("[fsdd] ksymhits="); putdec(rc); puts_("\n");
+			continue;
+		}
 		if (cmd[0] == 's') {
 			status(mfd);
 			continue;
