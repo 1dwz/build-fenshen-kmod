@@ -232,8 +232,18 @@ int cmain(long *sp)
 		puts("\n");
 	}
 
-	puts("[probe] hold 10s\n");
-	sc(101 /* nanosleep */, (long)(long[]){10, 0}, 0, 0, 0);
+	puts("[probe] hold 20s, hide on\n");
+	rc = sys_ioctl(mfd, 0x4601UL /* HIDE=1 */, 1);
+	puts("[probe] hide rc=");
+	putdec(rc);
+	puts("\n");
+
+	sc(101 /* nanosleep */, (long)(long[]){20, 0}, 0, 0, 0);
+
+	rc = sys_ioctl(mfd, 0x4601UL /* HIDE=0 */, 0);
+	puts("[probe] unhide rc=");
+	putdec(rc);
+	puts("\n");
 
 	puts("[probe] exit, module stays loaded\n");
 	return 0;
