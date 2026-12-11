@@ -92,6 +92,49 @@ static long atoi_(const char *s)
 	return v;
 }
 
+static long hexval_(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static long strhex_(const char *s)
+{
+	long v = 0;
+	long d;
+
+	while ((d = hexval_(*s)) >= 0) { v = (v << 4) | d; s++; }
+	return v;
+}
+
+/* 把 hex 字符串按字节写进 buf（内存字节序，两个字符一个字节）；返回写入字节数 */
+static int hexbytes_(const char *s, unsigned char *buf, int cap)
+{
+	int n = 0;
+
+	while (n < cap) {
+		long hi = hexval_(s[0]);
+		long lo;
+
+		if (hi < 0) break;
+		lo = hexval_(s[1]);
+		if (lo < 0) break;
+		buf[n++] = (unsigned char)((hi << 4) | lo);
+		s += 2;
+	}
+	return n;
+}
+
+/* 跳过空白 */
+static const char *skipws_(const char *s)
+{
+	while (*s == ' ' || *s == '\t')
+		s++;
+	return s;
+}
+
 
 /*
  * 找自己的那个匿名 fd：**不看 anon inode 的名字**。
@@ -286,6 +329,47 @@ int cmain(long *sp)
 		if (cmd[0] == 'r') {
 			rc = sys_ioctl(mfd, 0x4603UL, 0);   /* QUEUE arg=0 → 只读结果 */
 			puts_("[memd] read_result rc="); putdec(rc); puts_("\n");
+			continue;
+		}
+		if (cmd[0] == 'c') {
+			/* c <pid> <addr_hex> <len> <hexbytes> ：PATCHSET（ioctl 21） */
+			struct { unsigned int pid, len; unsigned long addr, buf; } req;
+			const char *p = skipws_(&cmd[1]);
+			long pid = atoi_(p);
+			long len;
+			int nb;
+			static unsigned char bytes[32];
+
+			while (*p >= '0' && *p <= '9') p++;
+			p = skipws_(p);
+			req.addr = (unsigned long)strhex_(p);
+			while (hexval_(*p) >= 0) p++;
+			p = skipws_(p);
+			len = atoi_(p);
+			while (*p >= '0' && *p <= '9') p++;
+			p = skipws_(p);
+			nb = hexbytes_(p, bytes, (int)sizeof(bytes));
+			if (len <= 0) len = nb;
+			req.pid = (unsigned int)pid;
+			req.len = (unsigned int)len;
+			req.buf = (unsigned long)bytes;
+			puts_("[memd] patchset pid="); putdec(pid);
+			puts_(" addr="); puthex((u64)req.addr);
+			puts_(" len="); putdec(len);
+			puts_(" bytes="); putdec(nb);
+			rc = sys_ioctl(mfd, 0x4615UL, (unsigned long)&req);
+			puts_(" rc="); putdec(rc); puts_("\n");
+			continue;
+		}
+		if (cmd[0] == 'v') {
+			rc = sys_ioctl(mfd, 0x4616UL, 0);   /* PATCHRESTORE（ioctl 22） */
+			puts_("[memd] patchrestore rc="); putdec(rc); puts_("\n");
+			continue;
+		}
+		if (cmd[0] == 'w') {
+			rc = sys_ioctl(mfd, 0x4617UL, 0);   /* PATCHSTAT（ioctl 23） */
+			puts_("[memd] patchstat="); puthex((u64)rc);
+			puts_(" (cnt<<24|applied<<16|hits)\n");
 			continue;
 		}
 		if (cmd[0] == 't') {

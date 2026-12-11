@@ -29,6 +29,7 @@
 #include <linux/random.h>
 #include <linux/atomic.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>	/* get_task_mm / mmput（5.10 未在 linux/mm.h 里声明） */
 #include <linux/mman.h>
 #include <linux/ptrace.h>
 #include <asm/ptrace.h>
@@ -290,11 +291,13 @@ static int mh_release(struct inode *inode, struct file *file)
 
 static long mh_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
+	struct mh_priv *priv;
+
 	/* M1 零载体补丁：编号接在 mh_CMD_UNSTEALTH(20) 之后，不进 switch */
 	if (_IOC_NR(cmd) > mh_CMD_UNSTEALTH && _IOC_NR(cmd) <= 23)
 		return mh_patch_cmd(_IOC_NR(cmd), arg);
 
-	struct mh_priv *priv = file->private_data;
+	priv = file->private_data;
 
 	if (!priv || priv->magic != MH_MAGIC)
 		return -EINVAL;
@@ -1144,9 +1147,14 @@ static int mh_sysfs_hide(int on)
 
 /* 跨 mm 读写：任意上下文都能用（不要求跑在目标进程里）。
  *
- * 符号实测（2026-12-12，`__ksymtab_*` 计数）：access_process_vm / get_task_mm /
- * mmput / find_get_pid / pid_task 均已导出 —— 补丁不需要 kprobe 命中目标，
- * 也不需要 mmap 任何用户页（那正是靶标 A 类抓的东西）。
+ * 符号实测（2026-12-12，`__ksymtab_*` 计数）：access_process_vm 已导出。
+ *
+ * **原型以本机内核头为准**（首轮云端编译时实测报错）：
+ *   5.10 `include/linux/mm.h`:
+ *     extern int access_process_vm(struct task_struct *tsk, unsigned long addr,
+ *                                  void *buf, int len, unsigned int gup_flags);
+ *   —— 收的是 `struct task_struct *`，不是 mm_struct；它内部自己 get_task_mm/mmput。
+ *   （`__access_remote_vm` 才收 mm_struct，但本机未导出。）
  *
  * write 带 FOLL_FORCE|FOLL_WRITE：只读私有映射（r-x 代码页、rodata）会 COW 成
  * 可写脏页；内核在 copy_to_user_page 里已经做了 flush_dcache/flush_icache。
@@ -1155,8 +1163,7 @@ static int mh_xmm(int pid, unsigned long addr, void *buf, int len, int write)
 {
 	struct pid *p;
 	struct task_struct *t;
-	struct mm_struct *mm;
-	int n = -ESRCH;
+	int n;
 
 	p = find_get_pid(pid);
 	if (!p)
@@ -1166,14 +1173,8 @@ static int mh_xmm(int pid, unsigned long addr, void *buf, int len, int write)
 		put_pid(p);
 		return -ESRCH;
 	}
-	mm = get_task_mm(t);
-	if (mm) {
-		n = access_process_vm(mm, addr, buf, len,
-				      write ? (FOLL_FORCE | FOLL_WRITE) : 0);
-		mmput(mm);
-	} else {
-		n = -EINVAL;
-	}
+	n = access_process_vm(t, addr, buf, len,
+			      write ? (FOLL_FORCE | FOLL_WRITE) : 0);
 	put_pid(p);
 	return n;
 }
