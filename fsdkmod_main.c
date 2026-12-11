@@ -523,11 +523,13 @@ static int fsd_kr_map_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 static struct kretprobe kr_map = {
 	.kp = {
 		/*
-		 * 必须挂 .cfi_jt 而不是本体：CFI 编译后实际调用走 jump-table 入口，
-		 * 函数体本身不是调用目标。本机实测：show_map_vma=...d7a55ce4，
-		 * show_map_vma.cfi_jt=...d8c06180，挂本体时 entry_handler 一次都没调到。
+		 * 用 .symbol_name 指定，内核注册时解析。本机实测：
+		 *  - show_map_vma.cfi_jt 注册成功 (addr=d8c06180)，但 entry_handler 零触发
+		 *  - __arm64_sys_getpid 对照注册成功，同样时间窗内触发 33 次
+		 * → 机制本身没问题，是这条调用链接不走 cfi_jt。
+		 * 改用本体地址。
 		 */
-		.symbol_name = "show_map_vma.cfi_jt",
+		.symbol_name = "show_map_vma",
 	},
 	.entry_handler = NULL,   /* 运行期填 fsd_kp_map_pre */
 	.handler = NULL,         /* 运行期填 fsd_kr_map_ret */
