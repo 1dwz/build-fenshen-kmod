@@ -933,7 +933,16 @@ static int fsd_kr_mod_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (!n || from + (unsigned long)n >= cnt)
 		return 0;
 
-	buf = (char *)m;   /* struct seq_file: buf 在偏移 0 */
+	/*
+	 * struct seq_file { char *buf; size_t size; size_t from; size_t count; ... }
+	 * buf 是**偏移 0 处存的那个指针**，不是结构体本身的地址——早先写成
+	 * `buf = (char *)m` 导致比较永远不匹配，modhits 里 hidden 恒为 0
+	 * （实测 entered=50 / jt=25 双双命中而 hidden=0）。
+	 */
+	buf = *(char **)m;
+	if (!buf)
+		return 0;
+
 	if (memcmp(buf + from, nm, n) != 0 || buf[from + n] != ' ')
 		return 0;
 
@@ -1244,7 +1253,7 @@ static int __init fsd_init(void)
 {
 	int fd;
 
-	pr_info("%s: ---- v4 build (multi-page hide + epoll entry + modules/sysfs filters) ----\n", TAG);
+	pr_info("%s: ---- v5 build (multi-page hide + epoll entry + modules/sysfs filters) ----\n", TAG);
 	pr_info("%s: module name = %s\n", TAG, THIS_MODULE->name);
 	pr_info("%s: version = %d.%d.%d this_module=%px\n", TAG,
 		(LINUX_VERSION_CODE >> 16) & 0xff,
