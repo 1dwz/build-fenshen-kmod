@@ -1,0 +1,164 @@
+name: build-ko
+
+# 迭代成本设计：
+#   * 只用 workflow_dispatch 触发 —— push 触发会让一次提交跑出 2~3 个并发 run，
+#     它们抢同一个 cache key（"Unable to reserve cache"），互相把缓存顶掉。
+#   * clang 与「已 configure+prepare 的内核树」各一条不可变缓存，命中时全链 1~2 分钟。
+#   * 内核源码不再 git clone（6 分钟），改用 googlesource 的 archive 单包下载（约 1 分钟）。
+#   * 缓存 save 用 if: always()，构建失败也落缓存。
+
+on:
+  workflow_dispatch:
+
+env:
+  UTS_RELEASE_EXACT: "5.10.236-android12-9-00003-gfb24cf99ad97-ab14313284"
+  KERNEL_SHA: "f2b154db6f931fdc2e65c1b0eeaf67f5a74f78be"   # android12-5.10 的 Linux 5.10.236
+  CLANG_CACHE_KEY: "aosp-clang-r416183b-v5"
+  KERNEL_CACHE_KEY: "gki-5.10.236-prepared-v5"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: build-ko
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev make kmod gcc-aarch64-linux-gnu
+
+      # ---------- clang ----------
+      - name: restore clang cache
+        id: cc
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cr
+          key: ${{ env.CLANG_CACHE_KEY }}
+
+      - name: fetch aosp clang-12 (miss only)
+        if: steps.cc.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone --filter=blob:none --no-checkout \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 cr
+          cd cr
+          C=$(git log --all --format=%H -1 -- clang-r416183b)
+          echo "clang commit = $C"
+          git sparse-checkout init --cone
+          git sparse-checkout set clang-r416183b
+          git checkout "$C^"
+          rm -rf .git
+          du -sh "$RUNNER_TEMP/cr"
+
+      - name: clang on PATH
+        run: |
+          "$RUNNER_TEMP/cr/clang-r416183b/bin/clang" --version
+          echo "$RUNNER_TEMP/cr/clang-r416183b/bin" >> "$GITHUB_PATH"
+
+      # ---------- kernel tree ----------
+      - name: restore kernel cache
+        id: kc
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/k
+          key: ${{ env.KERNEL_CACHE_KEY }}
+
+      - name: fetch kernel archive + config (miss only)
+        if: steps.kc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/k"
+          # googlesource 的 +archive 对云 IP 会返 503，改用 GitHub 镜像的 codeload tarball
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://codeload.github.com/aosp-mirror/kernel_common/tar.gz/$KERNEL_SHA" \
+            | tar -xz -C "$RUNNER_TEMP/k" --strip-components=1
+          cd "$RUNNER_TEMP/k"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION) =' Makefile
+          gunzip -c "$GITHUB_WORKSPACE/config.gz" > .config
+          ./scripts/config --disable TRIM_UNUSED_KSYMS
+          ./scripts/config --disable DEBUG_INFO
+          ./scripts/config --disable DEBUG_INFO_BTF
+          ./scripts/config --disable GDB_SCRIPTS
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      # 幂等：缓存命中时也重写，保证与树状态无关
+      - name: patch kernel tree (idempotent)
+        run: |
+          cd "$RUNNER_TEMP/k"
+          cat > arch/arm64/include/asm/stack_pointer.h <<'EOF'
+          /* SPDX-License-Identifier: GPL-2.0 */
+          #ifndef __ASM_STACK_POINTER_H
+          #define __ASM_STACK_POINTER_H
+          static __always_inline unsigned long __current_sp(void)
+          {
+          	unsigned long sp;
+          	asm volatile("mov %0, sp" : "=r" (sp));
+          	return sp;
+          }
+          #define current_stack_pointer (__current_sp())
+          #endif
+          EOF
+          sed -i 's/-fsanitize-cfi-cross-dso//' Makefile
+          grep -q 'fsanitize-cfi-cross-dso' Makefile && echo "WARN: cross-dso still present" || echo "cross-dso removed"
+
+      - name: prepare kernel (miss only)
+        if: steps.kc.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP/k"
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare -j"$(nproc)" || true
+          mkdir -p include/generated
+          [ -s include/generated/asm-offsets.h ] || echo '/* stub for module build */' > include/generated/asm-offsets.h
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare -j"$(nproc)" || true
+          # 缓存瘦身 + 修掉会让 tar 退出码 1 的悬空符号链接
+          rm -rf Documentation tools samples usr
+          find . -xtype l -delete
+          du -sh "$RUNNER_TEMP/k"
+
+      - name: pin vermagic + module.lds (idempotent)
+        run: |
+          cd "$RUNNER_TEMP/k"
+          echo "$UTS_RELEASE_EXACT" > include/config/kernel.release
+          printf '#define UTS_RELEASE "%s"\n' "$UTS_RELEASE_EXACT" > include/generated/utsrelease.h
+          cat include/config/kernel.release
+          printf 'SECTIONS\n{\n\t__cfi_jt_start = .;\n\t.cfi_jt : { *(.cfi_jt) }\n\t__cfi_jt_end = .;\n}\n' > scripts/module.lds
+
+      - name: build module
+        run: |
+          cd "$RUNNER_TEMP/k"
+          time make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- M="$GITHUB_WORKSPACE" modules V=0
+
+      # ---------- 保存缓存 ----------
+      - name: save clang cache
+        if: always() && steps.cc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cr
+          key: ${{ steps.cc.outputs.cache-primary-key }}
+
+      - name: save kernel cache
+        if: always() && steps.kc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/k
+          key: ${{ steps.kc.outputs.cache-primary-key }}
+
+      - name: inspect
+        run: |
+          ls -la "$GITHUB_WORKSPACE"/*.ko
+          modinfo -F vermagic "$GITHUB_WORKSPACE"/*.ko || true
+          readelf -SW "$GITHUB_WORKSPACE"/*.ko | grep -E 'this_module|versions|text|cfi' || true
+          readelf -sW "$GITHUB_WORKSPACE"/*.ko | awk '$7=="UND" {print $8}' | sort -u || true
+          readelf -sW "$GITHUB_WORKSPACE"/*.ko | grep -iE 'cfi' | head -12 || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fsdkmod-ko
+          path: |
+            *.ko
+            *.mod
+          if-no-files-found: error
+          retention-days: 1
