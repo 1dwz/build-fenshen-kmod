@@ -72,6 +72,7 @@ static int probe_shows;
 static unsigned long ref_hits;   /* 对照探针 getpid 命中数 */
 static unsigned long bad_size;
 static unsigned long bad_cnt;
+static unsigned long ksym_hits;
 
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
@@ -672,7 +673,6 @@ static void fsd_hide_remove(void)
 #define KSYM_ITER_MODNAME_OFF 0xB8UL
 
 static bool ksym_strip_on = true;
-static unsigned long ksym_hits;
 
 static int fsd_kr_ksym_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
