@@ -299,7 +299,6 @@ unmap:
 /* FSD_CMD_EXEC 的第二段：等 payload 真的跑完（同一 task，下一轮触发时读回） */
 static int fsd_read_result(void)
 {
-	unsigned long res[FSD_PAYLOAD_LEN / 8];
 	int i;
 
 	/*
