@@ -214,8 +214,8 @@ int cmain(long *sp)
 	putdec(rc);
 	puts("\n");
 
-	if (argc >= 3) {
-		long pid = atoi_(argv[2]);
+	{
+		long pid = (argc >= 3) ? atoi_(argv[2]) : sys_getpid();
 
 		puts("[probe] queue target pid=");
 		putdec(pid);
