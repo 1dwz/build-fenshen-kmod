@@ -65,6 +65,9 @@ static bool fsd_track_is(int pid, int fd);
 /* 隐藏层统计（ioctl FSD_CMD_HIDESTAT 读） */
 static unsigned long entered;
 static unsigned long mapped_hits;
+static unsigned long rwx_hits;
+static unsigned long hidden_lines;
+static int probe_shows;
 
 /* ioctl: type = 'F', nr 见 FSD_CMD_* */
 #define FSD_CMD_PING    0   /* 返回魔数，证明 fd -> fops -> ioctl 全链通 */
