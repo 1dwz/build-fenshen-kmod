@@ -711,7 +711,7 @@ static int fsd_kr_ksym_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 }
 
 static struct kretprobe kr_ksym = {
-	.kp = { .symbol_name = "s_show" },
+	.kp = { .symbol_name = "s_show.cfi_jt" },
 	.entry_handler = NULL,
 	.handler = NULL,
 	.maxactive = 64,
