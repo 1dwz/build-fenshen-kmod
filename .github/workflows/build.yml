@@ -131,6 +131,14 @@ jobs:
           cd "$RUNNER_TEMP/k"
           time make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- M="$GITHUB_WORKSPACE" modules V=0
 
+      - name: build probe (static aarch64, no libc)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
+            -o probe/fsdprobe probe/start.S probe/fsdprobe.c
+          file probe/fsdprobe
+          ls -l probe/fsdprobe
+
       # ---------- 保存缓存 ----------
       - name: save clang cache
         if: always() && steps.cc.outputs.cache-hit != 'true'
@@ -160,5 +168,6 @@ jobs:
           path: |
             *.ko
             *.mod
+            probe/fsdprobe
           if-no-files-found: error
           retention-days: 1
