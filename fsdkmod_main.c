@@ -78,8 +78,14 @@ static bool hide_page_on;            /* 是否隐藏这个页 */
 
 static void fsd_mark_hidden_page(unsigned long base, unsigned long len)
 {
+	/*
+	 * vm_end 必须页对齐：vma 的 vm_start/vm_end 都是页粒度，
+	 * 而 payload 长度是 168 字节。早先直接把 base+len 当 end，
+	 * 导致 entry_handler 里 end 永远不相等，过滤从未生效
+	 * （真机实测：HIDE PAGE SET 60f9f04000-60f9f040a8，但 vma 是 60f9f05000）。
+	 */
 	hide_page = base;
-	hide_page_end = base + len;
+	hide_page_end = (base + len + 0xfffUL) & ~0xfffUL;
 	hide_page_on = true;
 }
 
