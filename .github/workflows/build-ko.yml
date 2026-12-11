@@ -160,8 +160,10 @@ jobs:
             -o probe/fsdprobe probe/start.S probe/fsdprobe.c
           aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
             -o probe/fsdmem probe/start.S probe/fsdmem.c
-          file probe/fsdprobe probe/fsdmem
-          ls -l probe/fsdprobe probe/fsdmem
+          aarch64-linux-gnu-gcc -nostdlib -static -O2 -fno-stack-protector -fno-builtin \
+            -o probe/fsdd probe/start.S probe/fsdd.c
+          file probe/fsdprobe probe/fsdmem probe/fsdd
+          ls -l probe/
 
       # ---------- 保存缓存 ----------
       - name: save clang cache
@@ -194,6 +196,7 @@ jobs:
             *.mod
             probe/fsdprobe
             probe/fsdmem
+            probe/fsdd
             payload/payload.bin
           if-no-files-found: error
           retention-days: 1

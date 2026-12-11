@@ -1,0 +1,232 @@
+/*
+ * fsdd - 常驻探针（纯 syscall，无 libc，静态 aarch64）
+ *
+ * 为什么需要常驻：模块是单例，finit_module 每次都会占位；探针一退出，
+ * anon fd 随进程销毁，下一个探针再 finit_module 就是 -EEXIST。
+ * 所以必须一次加载、多轮命令。
+ *
+ * 命令（从 stdin 读一行，空格分隔）：
+ *   t <pid>     投递 payload 到 pid（含 pc 劫持）
+ *   r           读回上一轮 payload 的结果并打开该页的 maps 过滤
+ *   s           打印状态
+ *   q           退出（模块留在内核里）
+ */
+typedef unsigned long u64;
+
+#define SYS_openat     56
+#define SYS_close      57
+#define SYS_write      64
+#define SYS_read       63
+#define SYS_readlinkat 78
+#define SYS_ioctl      29
+#define SYS_finit_module 273
+#define SYS_getpid     172
+#define SYS_nanosleep  101
+#define AT_FDCWD       (-100)
+
+static long sc4(long n, long a, long b, long c, long d)
+{
+	register long x0 asm("x0") = a;
+	register long x1 asm("x1") = b;
+	register long x2 asm("x2") = c;
+	register long x3 asm("x3") = d;
+	register long x8 asm("x8") = n;
+
+	asm volatile("svc #0" : "+r"(x0)
+		     : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+	return x0;
+}
+
+static long sys_write(int fd, const void *b, u64 n) { return sc4(SYS_write, fd, (long)b, n, 0); }
+static long sys_read(int fd, void *b, u64 n) { return sc4(SYS_read, fd, (long)b, n, 0); }
+static long sys_openat(int at, const char *p, long f) { return sc4(SYS_openat, at, (long)p, f, 0); }
+static long sys_readlinkat(int at, const char *p, char *b, u64 n) { return sc4(SYS_readlinkat, at, (long)p, (long)b, n); }
+static long sys_ioctl(int fd, unsigned long c, unsigned long a) { return sc4(SYS_ioctl, fd, (long)c, (long)a, 0); }
+static long sys_finit(int fd, const char *p, int f) { return sc4(SYS_finit_module, fd, (long)p, f, 0); }
+static long sys_getpid(void) { return sc4(SYS_getpid, 0, 0, 0, 0); }
+static long sys_sleep(long sec) { long t[2]; t[0] = sec; t[1] = 0; return sc4(SYS_nanosleep, (long)t, 0, 0, 0); }
+
+static u64 slen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static void puts_(const char *s) { sys_write(1, s, slen(s)); }
+
+static void puthex(u64 v)
+{
+	char b[19];
+	int i = 18;
+
+	b[18] = 0;
+	if (!v) { puts_("0"); return; }
+	while (v && i > 0) {
+		int d = v & 0xf;
+
+		b[--i] = d < 10 ? '0' + d : 'a' + d - 10;
+		v >>= 4;
+	}
+	puts_(&b[i]);
+}
+
+static void putdec(long v)
+{
+	char b[24];
+	int i = 23;
+
+	b[23] = 0;
+	if (v == 0) { puts_("0"); return; }
+	if (v < 0) { puts_("-"); v = -v; }
+	while (v && i > 0) { b[--i] = '0' + (v % 10); v /= 10; }
+	puts_(&b[i]);
+}
+
+static long atoi_(const char *s)
+{
+	long v = 0;
+
+	while (*s >= '0' && *s <= '9')
+		v = v * 10 + (*s++ - '0');
+	return v;
+}
+
+static int fdeq(const char *a, const char *b)
+{
+	while (*a && *b) { if (*a++ != *b++) return 0; }
+	return *a == *b;
+}
+
+static int find_anon_fd(const char *target)
+{
+	char path[32];
+	char buf[128];
+	int fd;
+
+	for (fd = 3; fd < 256; fd++) {
+		int n = 0;
+		long v = fd, r;
+
+		path[0]='/';path[1]='p';path[2]='r';path[3]='o';
+		path[4]='c';path[5]='/';path[6]='s';path[7]='e';
+		path[8]='l';path[9]='f';path[10]='/';path[11]='f';
+		path[12]='d';path[13]='/';
+		n = 14;
+		if (v >= 100) { path[n++] = '0' + (v/100); v %= 100; }
+		if (n > 14 || v >= 10) { path[n++] = '0' + (v/10); v %= 10; }
+		path[n++] = '0' + v;
+		path[n] = 0;
+
+		r = sys_readlinkat(AT_FDCWD, path, buf, sizeof(buf) - 1);
+		if (r <= 0) continue;
+		buf[r] = 0;
+		if (fdeq(buf, target)) return fd;
+	}
+	return -1;
+}
+
+/* 从 stdin 读一行（阻塞）；返回长度，0=EOF */
+static int readline(char *buf, int cap)
+{
+	int n = 0;
+
+	while (n < cap - 1) {
+		char c;
+		long r = sys_read(0, &c, 1);
+
+		if (r <= 0) break;
+		if (c == '\n') break;
+		buf[n++] = c;
+	}
+	buf[n] = 0;
+	return n;
+}
+
+static void status(int mfd)
+{
+	long rc;
+
+	puts_("[st] anon_fd=");
+	putdec(mfd);
+	rc = sys_ioctl(mfd, 0x4602UL, 0);
+	puts_(" status=");
+	putdec(rc);
+	puts_(" (low8=unlinked high8=delivered_fd)\n");
+}
+
+int cmain(long *sp)
+{
+	long argc = sp[0];
+	char **argv = (char **)&sp[1];
+	const char *ko;
+	char cmd[64];
+	int kfd, mfd;
+	long rc;
+
+	puts_("[fsdd] pid=");
+	putdec(sys_getpid());
+	puts_("\n");
+
+	if (argc < 2) {
+		puts_("[fsdd] usage: fsdd <module.ko>\n");
+		return 1;
+	}
+	ko = argv[1];
+
+	kfd = (int)sys_openat(AT_FDCWD, ko, 0);
+	if (kfd < 0) {
+		puts_("[fsdd] open ko failed "); putdec(kfd); puts_("\n");
+		return 2;
+	}
+	rc = sys_finit(kfd, "", 0);
+	puts_("[fsdd] finit_module rc="); putdec(rc); puts_("\n");
+	if (rc != 0 && rc != -17)   /* -17 = 已加载，可以继续用已有 fd */
+		return 3;
+
+	mfd = find_anon_fd("anon_inode:fsdkmod");
+	puts_("[fsdd] anon fd="); putdec(mfd); puts_("\n");
+	if (mfd < 0) {
+		puts_("[fsdd] anon fd not found\n");
+		return 4;
+	}
+
+	rc = sys_ioctl(mfd, 0x4600UL, 0);
+	puts_("[fsdd] ping rc="); puthex((u64)rc); puts_("\n");
+
+	/* 默认就装上 maps 过滤 kprobe */
+	rc = sys_ioctl(mfd, 0x4607UL, 0);
+	puts_("[fsdd] armhide rc="); putdec(rc); puts_("\n");
+
+	puts_("[fsdd] ready. cmds: t <pid> | r | s | q\n");
+
+	for (;;) {
+		int n = readline(cmd, sizeof(cmd));
+
+		if (n <= 0) {
+			puts_("[fsdd] eof, exit\n");
+			break;
+		}
+		if (cmd[0] == 'q') {
+			puts_("[fsdd] quit\n");
+			break;
+		}
+		if (cmd[0] == 's') {
+			status(mfd);
+			continue;
+		}
+		if (cmd[0] == 'r') {
+			rc = sys_ioctl(mfd, 0x4603UL, 0);   /* QUEUE arg=0 → 只读结果 */
+			puts_("[fsdd] read_result rc="); putdec(rc); puts_("\n");
+			continue;
+		}
+		if (cmd[0] == 't') {
+			long pid = atoi_(&cmd[2]);
+
+			if (pid <= 0) { puts_("[fsdd] need pid\n"); continue; }
+			rc = sys_ioctl(mfd, 0x4603UL, (unsigned long)pid);
+			puts_("[fsdd] queue pid="); putdec(pid);
+			puts_(" rc="); putdec(rc); puts_("\n");
+			rc = sys_ioctl(mfd, 0x4600UL, 0);   /* 触发 kprobe */
+			puts_("[fsdd] trigger rc="); puthex((u64)rc); puts_("\n");
+			continue;
+		}
+		puts_("[fsdd] unknown cmd\n");
+	}
+
+	return 0;
+}

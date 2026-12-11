@@ -164,8 +164,9 @@ static long fsd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case FSD_CMD_STATUS:
 		return unlinked | (fsd_report_delivered() << 8);
 	case FSD_CMD_QUEUE:
-		fsd_read_result();
-		return fsd_arm((int)arg);
+		if (arg)
+			fsd_read_result();
+		return arg ? fsd_arm((int)arg) : 0;
 	case FSD_CMD_EXEC:
 		/* 与 QUEUE 同一入口：先投递（含 pc 劫持），再标记隐藏 */
 		return fsd_arm((int)arg);
